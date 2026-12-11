@@ -24,40 +24,71 @@ concurrency:
 
 env:
   SWIFT_VERSION: 6.3.3
+  BINARYEN_VERSION: version_132
 
 jobs:
   build:
-    # NucleantApplication's build_wasm_app.py runs the wasm SDK with the
-    # matching swift.org toolchain from ~/Library/Developer/Toolchains.
-    runs-on: macos-15
+    # Ubuntu 24.04, on which the other Nucleant repos build with Swift 6.3.3.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
 
+      # What swift.org's Ubuntu 24.04 toolchain runs on.
+      - name: Swift's system packages
+        run: >
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends
+          binutils git gnupg2 libc6-dev libcurl4-openssl-dev libedit2 libgcc-13-dev
+          libncurses-dev libpython3-dev libsqlite3-0 libstdc++-13-dev libxml2-dev
+          libz3-dev pkg-config tzdata unzip zlib1g-dev
+
+      # NucleantApplication's build_wasm_app.py runs the wasm SDK with the
+      # matching swift.org toolchain from
+      # ~/Library/Developer/Toolchains/swift-<version>-RELEASE.xctoolchain,
+      # so the Linux toolchain is unpacked there. SwiftPM keeps SDKs in
+      # ~/.swiftpm/swift-sdks on Linux, where the script also looks.
       - name: Cache the Swift toolchain and wasm SDK
         id: swift-cache
         uses: actions/cache@v6
         with:
           path: |
             ~/Library/Developer/Toolchains/swift-${{ env.SWIFT_VERSION }}-RELEASE.xctoolchain
-            ~/Library/org.swift.swiftpm/swift-sdks
+            ~/.swiftpm/swift-sdks
           key: swift-${{ env.SWIFT_VERSION }}-wasm-${{ runner.os }}-${{ runner.arch }}
 
       - name: Install Swift ${{ env.SWIFT_VERSION }} and its wasm SDK
         if: steps.swift-cache.outputs.cache-hit != 'true'
         run: |
           release="swift-${SWIFT_VERSION}-RELEASE"
-          curl -fsSLO "https://download.swift.org/swift-${SWIFT_VERSION}-release/xcode/${release}/${release}-osx.pkg"
-          installer -pkg "${release}-osx.pkg" -target CurrentUserHomeDirectory
-          swift="$HOME/Library/Developer/Toolchains/${release}.xctoolchain/usr/bin/swift"
+          toolchain="$HOME/Library/Developer/Toolchains/${release}.xctoolchain"
+          mkdir -p "$toolchain"
+          curl -fsSL "https://download.swift.org/swift-${SWIFT_VERSION}-release/ubuntu2404/${release}/${release}-ubuntu24.04.tar.gz" \
+            | tar -xz -C "$toolchain" --strip-components=1
+          swift="$toolchain/usr/bin/swift"
+          "$swift" --version
           curl -fsSLO "https://download.swift.org/swift-${SWIFT_VERSION}-release/wasm-sdk/${release}/${release}_wasm.artifactbundle.tar.gz"
           "$swift" sdk install "${release}_wasm.artifactbundle.tar.gz"
           "$swift" sdk list
+          ls ~/.swiftpm/swift-sdks
 
+      # Ubuntu's own binaryen is years behind: the release build of the
+      # same version as on a developer's machine.
       - name: binaryen (wasm-opt)
-        run: brew install binaryen
+        run: |
+          archive="binaryen-${BINARYEN_VERSION}-x86_64-linux.tar.gz"
+          cd "$RUNNER_TEMP"
+          curl -fsSLO "https://github.com/WebAssembly/binaryen/releases/download/${BINARYEN_VERSION}/${archive}"
+          curl -fsSLO "https://github.com/WebAssembly/binaryen/releases/download/${BINARYEN_VERSION}/${archive}.sha256"
+          sha256sum -c "${archive}.sha256"
+          tar -xzf "$archive"
+          echo "$RUNNER_TEMP/binaryen-${BINARYEN_VERSION}/bin" >> "$GITHUB_PATH"
 
       # setup-uv publishes immutable releases without a moving major tag.
       - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+
+      # pages/build.sh installs the site's packages for 3.13; the runner's
+      # Python is 3.12.
+      - name: Python 3.13
+        run: uv python install 3.13
 
       - name: NucleantApplication (build_wasm_app.py)
         run: git clone --depth 1 https://github.com/NucleantUI/NucleantApplication.git "$RUNNER_TEMP/NucleantApplication"
