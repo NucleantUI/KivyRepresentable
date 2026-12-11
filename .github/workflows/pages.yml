@@ -45,14 +45,15 @@ jobs:
       # matching swift.org toolchain from
       # ~/Library/Developer/Toolchains/swift-<version>-RELEASE.xctoolchain,
       # so the Linux toolchain is unpacked there. SwiftPM keeps SDKs in
-      # ~/.swiftpm/swift-sdks on Linux, where the script also looks.
+      # $XDG_CONFIG_HOME/swiftpm/swift-sdks on Linux, ~/.config/swiftpm on
+      # the runner.
       - name: Cache the Swift toolchain and wasm SDK
         id: swift-cache
         uses: actions/cache@v6
         with:
           path: |
             ~/Library/Developer/Toolchains/swift-${{ env.SWIFT_VERSION }}-RELEASE.xctoolchain
-            ~/.swiftpm/swift-sdks
+            ~/.config/swiftpm/swift-sdks
           key: swift-${{ env.SWIFT_VERSION }}-wasm-${{ runner.os }}-${{ runner.arch }}
 
       - name: Install Swift ${{ env.SWIFT_VERSION }} and its wasm SDK
@@ -68,7 +69,14 @@ jobs:
           curl -fsSLO "https://download.swift.org/swift-${SWIFT_VERSION}-release/wasm-sdk/${release}/${release}_wasm.artifactbundle.tar.gz"
           "$swift" sdk install "${release}_wasm.artifactbundle.tar.gz"
           "$swift" sdk list
-          ls ~/.swiftpm/swift-sdks
+
+      # The script looks for SDKs in ~/.swiftpm/swift-sdks, the link SwiftPM
+      # makes to its SDK directory when XDG_CONFIG_HOME isn't set.
+      - name: Link the SDK directory to ~/.swiftpm/swift-sdks
+        run: |
+          mkdir -p ~/.swiftpm
+          ln -sfn "$XDG_CONFIG_HOME/swiftpm/swift-sdks" ~/.swiftpm/swift-sdks
+          ls ~/.swiftpm/swift-sdks/
 
       # Ubuntu's own binaryen is years behind: the release build of the
       # same version as on a developer's machine.
