@@ -171,7 +171,7 @@ registers; every member forwards to `KivyGL.current` (Kivy has one context).
   `kivy_nui_headless_skia_pattern` (Skia draws a known picture into a Kivy
   texture, for the render test).
 
-## In an app — `KivyApp`, `KivyWindowGroup`, `KivyLauncher`
+## In an app — `KivyApp`, `KivyAppView`, `KivyWindowGroup`, `KivyLauncher`
 
     @main
     struct MyApp: KivyApp {
@@ -182,35 +182,61 @@ registers; every member forwards to `KivyGL.current` (Kivy has one context).
         }
     }
 
+or, with NucleantUI views beside or over Kivy, in any window:
+
+    WindowGroup {
+        ZStack {
+            KivyAppView(module: "myapp")
+            Text("Over Kivy")
+        }
+    }
+
 - Python belongs to the app, launched once: `KivyApp.main()` (wins over
   `NucleantApp.main()` for a `KivyApp`) makes the app, launches
   `KivyLauncher(sitePackages: [app.site_packages])` — `preLaunch` →
   `initPython` → `onLaunch` (releases the GIL) — then runs that same app
   through NucleantUI's public `AppRuntime` (`setup`, `run`), as
   `NucleantApp.main()` does. NucleantUI knows nothing of Python. The
-  launcher reaches the window's view as `@Environment(\.kivyLauncher)` (in
-  `KivyView`; the key's default is the one `main` launched, outside a
+  launcher reaches the view as `@Environment(\.kivyLauncher)` (in
+  `KivyAppView`; the key's default is the one `main` launched, outside a
   `KivyApp` one with `isLaunched == false`).
-- `KivyWindowGroup(title, module:)` only picks the module. No window
-  singleton: each group has its own session, window, slot and host. Its
-  root `KivyView` draws nothing, forwards press/drag/release as SDL mouse
-  events (`DragGesture(minimumDistance: 0)`) and, on appear, starts the
-  session: adds a `.kivy` slot to the window's engine (public
-  `renderEngine`), imports `kivy.graphics.ngl_backend.ngl_nui` in the app's
-  Python (which loads the libCKivyNUI Kivy links), registers the host with
-  *that* library (`KivyNUILibrary.loadedByKivy()`), then runs the module
-  with `runpy` as `__main__` (`launcher.runModule`, taking the GIL for the
-  call). `App.run()` returns.
+- `KivyAppView(module:)` is a `TextureView` over the process's one
+  `KivyAppSession` (a `TextureSource`, `Node == NucleantRenderNode`), as
+  NucleantZed's editor is: an ordinary view in an ordinary window, so
+  ZStack, clipping and views beside it are NucleantUI's own. The app keeps
+  `NucleantRenderNode`; `KivyRenderNode` and `KivyShaderNode` are not used
+  by it. `KivyWindowGroup(title, module:)` is one `HostingWindow` whose
+  root is a `KivyAppView`: the simple start.
+- Kivy has a Vulkan device of its own (`KivyGLDevice.headless()`), not the
+  window's. The session starts at the first clock tick with a texture:
+  imports `kivy.graphics.ngl_backend.ngl_nui` in the app's Python (which
+  loads the libCKivyNUI Kivy links), registers the host with *that*
+  library (`KivyNUILibrary.loadedByKivy()`), then runs the module with
+  `runpy` as `__main__` (`launcher.runModule`, taking the GIL for the
+  call). `App.run()` returns. One Kivy per process: every `KivyAppView`
+  shows the one running.
 - NucleantUI's `EnvironmentValues` returns nil for an optional key with a
   non-nil default (`storage[key] as? Value?` of a missing entry is
   `.some(nil)`), so `kivyLauncher` is non-optional.
-- Ticking: the engine's `onUpdate` (start of every `drawFrame`) ticks Kivy,
-  which presents into the slot before the frame composites it. The `.kivy`
-  slot keeps `needsRender` set, so the engine draws every display frame.
-- Resize: each frame compares `win_rect` (pixels); on a change the slot's
-  image is replaced (`invalidateComposite`, old one freed after in-flight
-  frames), framebuffer 0 resized, Kivy told WINDOW_RESIZED. Points come from
-  `@Environment(\.displayScale)`.
+- Ticking: `DisplaySync` (NucleantSync) at the display's rate ticks Kivy
+  while the view has a texture and the scene isn't in the background.
+  Nothing in the window's engine runs for Kivy, so no node is kept due.
+- Frames (`KivyFrames`): `KivyGL.present` blits framebuffer 0, flipped,
+  into the frames' image, then the session hands it to the texture.
+  macOS/iOS (KivyFrames+Apple.swift): a BGRA IOSurface with a linear
+  VkImage over it (`VK_EXT_metal_objects`); present copies the blitted
+  image into that in the same submission (`presentCopyTarget`: MoltenVK
+  won't blit flipped or scaled into a linear image), then
+  `ViewTexture.write(ioSurface:)`, GPU to GPU. Elsewhere
+  (KivyFrames+Readback.swift, picked by KivyFrames+Other.swift): read back
+  into a mapped buffer, then `ViewTexture.write(bgra:)`.
+- Resize: `textureDidChange` gives the texture's pixel size and scale; on
+  a size change new frames are made, framebuffer 0 resized and Kivy told
+  WINDOW_RESIZED; on a scale change, `launcher.setDensity`.
+- Input: `TextureSource.textureInput` → `KivyInput` → SDL events (motion
+  with and without a button, press/release, wheel, keys, and the edit
+  commands as their shortcuts); the right button through
+  `textureSecondaryDown/Up`, which Kivy takes for itself.
 - `KivyLauncher`: a class shaped as kivy-school/KivyLauncher (its code,
   not the package): `env` (its `Environment`, env vars by name),
   `preLaunch` → `initPython` → `onLaunch`, then `runModule` per window.
@@ -227,9 +253,7 @@ registers; every member forwards to `KivyGL.current` (Kivy has one context).
   `import kivy`, which the `ngl_nui` import does before the host registers
   (`kivy_nui_has_text_and_images()` is still false then). Text is picked
   later and gets `nui`.
-- Not yet: pointer motion without a button (NucleantUI views only see the
-  pointer during a drag — Kivy's hover needs plain motion events), scroll,
-  keyboard, window title from Kivy (`HostingWindow.title` is internal).
+- Not yet: window title from Kivy (`HostingWindow.title` is internal).
 
 ## Playground — `playground/`
 

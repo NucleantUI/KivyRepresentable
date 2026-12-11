@@ -27,7 +27,7 @@ public final class KivyHost: @unchecked Sendable {
     public let providers = KivyProviders()
 
     /// Called with the new context, before Kivy draws into it — where a
-    /// window points `presentTarget` at its node's image.
+    /// `KivyAppView` points its presents at its frames (`KivyFrames`).
     public var onContextCreated: ((KivyGL) -> Void)?
     /// After each of Kivy's frames has been submitted.
     public var onPresent: (() -> Void)?

@@ -16,7 +16,7 @@ let package = Package(
     ],
     dependencies: [
         .package(path: "../.."), // KivyRepresentable
-        .package(path: "../../../NucleantUI"),
+        .package(url: "https://github.com/NucleantUI/NucleantUI.git", .upToNextMinor(from: "0.3.19")),
     ],
     targets: [
         .executableTarget(
