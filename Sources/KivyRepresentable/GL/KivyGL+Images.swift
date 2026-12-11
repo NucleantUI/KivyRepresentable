@@ -683,10 +683,53 @@ extension KivyGL {
             blit.dstOffsets.1 = VkOffset3D(x: Int32(target.width), y: 0, z: 1)
             let filter = color.width == target.width && color.height == target.height ? VK_FILTER_NEAREST : VK_FILTER_LINEAR
             vkCmdBlitImage(cmd, color.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, target.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, filter)
-            presentBarrier(cmd, target.image, from: VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, to: VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+            if let copyTarget = presentCopyTarget {
+                copy(cmd, target, into: copyTarget)
+            } else {
+                presentBarrier(cmd, target.image, from: VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, to: VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+            }
             presentTarget?.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
         }
         frame.submit()
+    }
+
+    /// The target, just blitted, into `copyTarget` as it is; the target ends
+    /// ready to sample, as without a copy, and `copyTarget` in GENERAL, which
+    /// is what an image over an IOSurface is read in by whoever reads it.
+    private func copy(_ cmd: VkCommandBuffer, _ target: (image: VkImage, width: Int, height: Int, layout: VkImageLayout), into copyTarget: VkImage) {
+        let transferRead = VkAccessFlags(VK_ACCESS_TRANSFER_READ_BIT.rawValue)
+        let transferWrite = VkAccessFlags(VK_ACCESS_TRANSFER_WRITE_BIT.rawValue)
+        let transfer = VkPipelineStageFlags(VK_PIPELINE_STAGE_TRANSFER_BIT.rawValue)
+        let fragment = VkPipelineStageFlags(VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT.rawValue)
+        let bottom = VkPipelineStageFlags(VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT.rawValue)
+        func barrier(_ image: VkImage, _ from: VkImageLayout, _ to: VkImageLayout, _ src: VkAccessFlags, _ dst: VkAccessFlags, _ srcStage: VkPipelineStageFlags, _ dstStage: VkPipelineStageFlags) {
+            var barrier = VkImageMemoryBarrier()
+            barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER
+            barrier.srcAccessMask = src
+            barrier.dstAccessMask = dst
+            barrier.oldLayout = from
+            barrier.newLayout = to
+            barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED
+            barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED
+            barrier.image = image
+            barrier.subresourceRange = VkImageSubresourceRange(
+                aspectMask: VkImageAspectFlags(VK_IMAGE_ASPECT_COLOR_BIT.rawValue),
+                baseMipLevel: 0, levelCount: 1, baseArrayLayer: 0, layerCount: 1
+            )
+            vkCmdPipelineBarrier(cmd, srcStage, dstStage, 0, 0, nil, 0, nil, 1, &barrier)
+        }
+        barrier(target.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, transferWrite, transferRead, transfer, transfer)
+        // Every pixel is written: what it held before doesn't matter.
+        barrier(copyTarget, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0, transferWrite, transfer, transfer)
+        let layers = Self.colorLayers(level: 0)
+        var region = VkImageCopy(
+            srcSubresource: layers, srcOffset: VkOffset3D(x: 0, y: 0, z: 0),
+            dstSubresource: layers, dstOffset: VkOffset3D(x: 0, y: 0, z: 0),
+            extent: VkExtent3D(width: UInt32(target.width), height: UInt32(target.height), depth: 1)
+        )
+        vkCmdCopyImage(cmd, target.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, copyTarget, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region)
+        barrier(copyTarget, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL, transferWrite, 0, transfer, bottom)
+        barrier(target.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, transferRead, VkAccessFlags(VK_ACCESS_SHADER_READ_BIT.rawValue), transfer, fragment)
     }
 
     /// The node's image is the engine's to sample, so its uses on either

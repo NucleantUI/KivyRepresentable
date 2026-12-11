@@ -18,29 +18,23 @@ struct DemoNucleantApp: NucleantApp {
 
 @MainActor
 struct KivyAppTests {
-    @Test func kivyAppRendersWithKivyRenderNode() {
-        #expect(DemoKivyApp.RenderNode.self == KivyRenderNode.self)
+    /// A KivyAppView is a TextureView, which NucleantUI's own node places.
+    @Test func kivyAppRendersWithNucleantRenderNode() {
+        #expect(DemoKivyApp.RenderNode.self == NucleantRenderNode.self)
     }
 
     @Test func nucleantAppKeepsNucleantRenderNode() {
         #expect(DemoNucleantApp.RenderNode.self == NucleantRenderNode.self)
     }
 
-    @Test func kivyAppWindowsAreKivyNodeWindows() {
+    @Test func aKivyAppsWindowsAreOrdinaryWindows() {
         let windows: [HostingWindow<DemoKivyApp.RenderNode>] = DemoKivyApp().body._makeWindows()
         #expect(windows.count == 1)
     }
 
-    @Test func eachKivyWindowGroupHasItsOwnWindowAndSession() {
-        let first = KivyWindowGroup("One", module: "one")
-        let second = KivyWindowGroup("Two", module: "two")
-        let firstWindows: [HostingWindow<KivyRenderNode>] = first._makeWindows()
-        let secondWindows: [HostingWindow<KivyRenderNode>] = second._makeWindows()
-        #expect(first.session !== second.session)
-        #expect(first.session.module == "one" && second.session.module == "two")
-        #expect(first.session.window === firstWindows.first)
-        #expect(second.session.window === secondWindows.first)
-        #expect(first.session.window !== second.session.window)
+    @Test func aKivyWindowGroupIsOneWindow() {
+        let windows: [HostingWindow<NucleantRenderNode>] = KivyWindowGroup("One", module: "one")._makeWindows()
+        #expect(windows.count == 1)
     }
 
     @Test func noPythonOutsideAKivyApp() {

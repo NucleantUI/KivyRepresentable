@@ -53,42 +53,31 @@ public final class KivyRenderNode: NucleantContainerNode, @unchecked Sendable {
         }
     }
 
-    public func update(engine: Engine, cmd: VkCommandBuffer) {
-        // A KivyAppView laid out in this window's pass is waiting for the
-        // window's engine. The node that hands it over stays due, so the
-        // next frame — whose `onUpdate` starts Kivy — is drawn too.
-        // The engine draws on the main thread, as the window's frame runs.
-        nonisolated(unsafe) let drawing = engine
-        let handedOver = MainActor.assumeIsolated { KivyAppSession.handOver(drawing) }
-        defer { if handedOver { needsRender = true } }
+    public func update(device: Device, cmd: VkCommandBuffer) {
         guard needsRender else { return }
         switch context {
-        case .thor(let node): node.update(engine, slot: self, cmd: cmd)
-        case .skia(let node): node.update(engine, slot: self, cmd: cmd)
-        case .compute(let node): node.update(engine, slot: self, cmd: cmd)
-        case .vertexShader(let node): node.update(engine, slot: self, cmd: cmd)
-        case .image(let node): node.update(engine, slot: self, cmd: cmd)
-        case .externalTexture(let node): node.update(engine, slot: self, cmd: cmd)
-        case .renderTexture(let node): node.update(engine, slot: self, cmd: cmd)
-        case .kivy(let node): node.update(engine, slot: self, cmd: cmd)
+        case .thor(let node): node.update(device, slot: self, cmd: cmd)
+        case .skia(let node): node.update(device, slot: self, cmd: cmd)
+        case .compute(let node): node.update(device, slot: self, cmd: cmd)
+        case .vertexShader(let node): node.update(device, slot: self, cmd: cmd)
+        case .image(let node): node.update(device, slot: self, cmd: cmd)
+        case .externalTexture(let node): node.update(device, slot: self, cmd: cmd)
+        case .renderTexture(let node): node.update(device, slot: self, cmd: cmd)
+        case .kivy(let node): node.update(device, slot: self, cmd: cmd)
         }
-        // Kivy runs on its own clock, ticked from the engine's frame
-        // (`onUpdate`), so its slot never idles: clearing it would stop the
-        // frames that tick Kivy.
-        if case .kivy = context { return }
         needsRender = false
     }
 
-    public func destroyResources(engine: Engine) {
+    public func destroyResources(device: Device) {
         switch context {
-        case .thor(let node): node.destroyResources(engine)
-        case .skia(let node): node.destroyResources(engine)
-        case .compute(let node): node.destroyResources(engine)
-        case .vertexShader(let node): node.destroyResources(engine)
-        case .image(let node): node.destroyResources(engine)
-        case .externalTexture(let node): node.destroyResources(engine)
-        case .renderTexture(let node): node.destroyResources(engine)
-        case .kivy(let node): node.destroyResources(engine)
+        case .thor(let node): node.destroyResources(device)
+        case .skia(let node): node.destroyResources(device)
+        case .compute(let node): node.destroyResources(device)
+        case .vertexShader(let node): node.destroyResources(device)
+        case .image(let node): node.destroyResources(device)
+        case .externalTexture(let node): node.destroyResources(device)
+        case .renderTexture(let node): node.destroyResources(device)
+        case .kivy(let node): node.destroyResources(device)
         }
     }
 
@@ -106,16 +95,12 @@ public final class KivyRenderNode: NucleantContainerNode, @unchecked Sendable {
         }
     }
 
-    public func resizeToFitWindow(width: Int, height: Int, engine: Engine) {
+    public func resizeToFitWindow(width: Int, height: Int, device: Device) {
+        guard compositesToWindow && compositeRect == nil else { return }
         switch context {
-        case .thor(let node) where compositesToWindow && compositeRect == nil:
-            engine.resizeThorNode(node, id: id, width: width, height: height)
-        case .skia(let node) where compositesToWindow && compositeRect == nil:
-            engine.resizeSkiaNode(node, id: id, width: width, height: height)
-        case .thor, .skia, .compute, .vertexShader, .image, .externalTexture, .renderTexture:
-            break
-        case .kivy:
-            break
+        case .thor(let node): device.resizeThorNode(node, id: id, width: width, height: height)
+        case .skia(let node): device.resizeSkiaNode(node, id: id, width: width, height: height)
+        case .compute, .vertexShader, .image, .externalTexture, .renderTexture, .kivy: break
         }
     }
 }

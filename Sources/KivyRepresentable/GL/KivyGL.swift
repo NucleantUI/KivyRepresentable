@@ -84,8 +84,14 @@ public final class KivyGL: @unchecked Sendable {
     var defaultDepthStencil: GLImage?
     var defaultVkFramebuffer: VkFramebuffer?
 
-    /// Where `present` copies framebuffer 0: the shader node's image.
+    /// Where `present` copies framebuffer 0: the image a `KivyAppView`'s
+    /// frames are written from (`KivyFrames`).
     var presentTarget: (image: VkImage, width: Int, height: Int, layout: VkImageLayout)?
+    /// Where `present` then copies `presentTarget` as it is, in the same
+    /// submission: an image the blit can't flip into, such as a linear one
+    /// over an IOSurface (KivyFrames+Apple.swift). Its size and format are
+    /// the target's.
+    var presentCopyTarget: VkImage?
 
     // MARK: Recording (GLFrame.swift)
 

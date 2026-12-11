@@ -2,9 +2,9 @@
 //  KivyGLDevice.swift
 //  KivyRepresentable
 //
-//  The Vulkan device Kivy's GL table renders on: the host engine's, so the
-//  image Kivy draws is one the engine can composite, or a headless one of
-//  its own for running Kivy without a window (tests).
+//  The Vulkan device Kivy's GL table renders on: the windows' render
+//  device, so the image Kivy draws is one their engines can composite, or a
+//  headless one of its own for running Kivy without a window (tests).
 //
 
 import Foundation
@@ -22,7 +22,7 @@ public enum KivyGLError: Error {
     case image
     case memory
     case buffer
-    case engineGone
+    case deviceGone
 }
 
 public final class KivyGLDevice: @unchecked Sendable {
@@ -42,21 +42,21 @@ public final class KivyGLDevice: @unchecked Sendable {
     private let ownedInstance: VkInstance?
 
     /// A Ganesh context on this device and queue, for Skia drawing into GL
-    /// textures: the engine's own `makeSkiaContext`, or one over the
+    /// textures: the render device's own `makeSkiaContext`, or one over the
     /// headless instance with the extensions it was made with.
     let makeSkiaContext: () throws -> SkiaVulkanContext
 
-    /// On the host engine's device and queue.
-    public convenience init<N>(engine: VulkanRenderEngine<N>) throws {
+    /// On the render device the windows composite with, and its queue.
+    public convenience init<N>(device: VulkanRenderDevice<N>) throws {
         try self.init(
             instance: nil,
-            physicalDevice: engine.physicalDevice,
-            device: engine.device,
-            queue: engine.graphicsQueue,
-            queueFamilyIndex: engine.queueFamilyIndex,
-            makeSkiaContext: { [weak engine] in
-                guard let engine else { throw KivyGLError.engineGone }
-                return try engine.makeSkiaContext()
+            physicalDevice: device.physicalDevice,
+            device: device.device,
+            queue: device.graphicsQueue,
+            queueFamilyIndex: device.queueFamilyIndex,
+            makeSkiaContext: { [weak device] in
+                guard let device else { throw KivyGLError.deviceGone }
+                return try device.makeSkiaContext()
             }
         )
     }
@@ -171,8 +171,14 @@ public final class KivyGLDevice: @unchecked Sendable {
         }
 
         var deviceExtensions: [String] = []
-        if enumerateDeviceExtensions(gpu).contains("VK_KHR_portability_subset") {
+        let available = enumerateDeviceExtensions(gpu)
+        if available.contains("VK_KHR_portability_subset") {
             deviceExtensions.append("VK_KHR_portability_subset")
+        }
+        // Images over IOSurfaces (MoltenVK): what Kivy presents into for a
+        // KivyAppView on Apple (KivyFrames+Apple.swift).
+        if available.contains("VK_EXT_metal_objects") {
+            deviceExtensions.append("VK_EXT_metal_objects")
         }
         var priority: Float = 1
         var createdDevice: VkDevice?
