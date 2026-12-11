@@ -2,34 +2,30 @@
 //  KivyAppView.swift
 //  KivyRepresentable
 //
-//  A Kivy app as a view, in any window of a `KivyApp` — what
-//  `KivyWindowGroup` is for a whole window. Kivy's frames reach the view
-//  through a `.kivy` slot composited at the view's frame:
+//  A Kivy app as a view, in any window of a `KivyApp`: a `TextureView`
+//  whose source is the Kivy session, so it sits in the view tree as any
+//  view does — beside other views, under or over them in a `ZStack`,
+//  clipped by a scroll view.
 //
-//    - the view is laid out by `KivyAppFrame`, a `Layout` that fills what it
-//      is offered and tells the session where that is in the window, every
-//      pass;
-//    - the window's engine reaches the session through the window's own
-//      nodes, which are `KivyRenderNode`s: the first one its draw updates
-//      after the pass hands the engine over (`KivyAppSession.handOver`);
-//    - from then on every engine frame (`onUpdate`) starts Kivy once — the
-//      slot, the host, the view's module run as `__main__`, as
-//      KivyWindowGroup does — then keeps the slot on the view's frame and
-//      ticks Kivy;
-//    - the window's input over the view goes to Kivy as SDL's events, in
-//      the view's own points, before the views see it (KivyInput, the
-//      window's input delegate while the view is in the tree).
+//    - Kivy renders on a Vulkan device of its own (`KivyGLDevice.headless`),
+//      through its GL table, at the view's size in pixels;
+//    - it runs on a display-synced clock of its own (`DisplaySync`): each
+//      tick is a pass of Kivy's loop, and a pass that draws presents, after
+//      which the frame is written into the view's texture (`KivyFrames`:
+//      an IOSurface GPU to GPU on Apple, a readback elsewhere). The write is
+//      what has the window draw again; an idle Kivy leaves it idle;
+//    - the view's input — the pointer and the wheel over it, the keys while
+//      it has them — goes to Kivy as SDL's events (KivyInput).
 //
 //  Kivy runs once per process — one window, one app — so there is one
-//  session, started by the first KivyAppView to appear, and every
-//  KivyAppView shows it. A view that leaves the tree hides the slot and
-//  stops ticking Kivy; back in the tree (a new view, as far as its state
-//  goes), it finds the same session and shows and ticks it again.
+//  session, started by the first KivyAppView to appear; it shows in one
+//  view at a time. A view that leaves the tree stops Kivy's clock; back in
+//  the tree, it finds the same session, which ticks again.
 //
 
 import CKivyNUI
 @preconcurrency import CVulkan
-import NucleantVulkan
+import NucleantSync
 import NucleantUI
 
 /// A view running the Python module `module` as `__main__`: a Kivy app,
@@ -45,14 +41,12 @@ import NucleantUI
 /// ```
 ///
 /// It takes whatever space it is offered, so give it a `.frame` where it
-/// has nothing to fill. Only a `KivyApp` can show one: its windows render
-/// with `KivyRenderNode`.
+/// has nothing to fill. Python is started by `KivyApp` at launch.
 @View
 public struct KivyAppView {
     let module: String
-    @Environment(\.displayScale) var displayScale
     @Environment(\.kivyLauncher) var launcher
-    @Environment(\.windowInput) var windowInput
+    @Environment(\.scenePhase) var scenePhase
 
     public init(module: String, _viewID: ViewID = #viewID) {
         self.module = module
@@ -61,34 +55,15 @@ public struct KivyAppView {
 
     public var body: some View {
         let session = KivyAppSession.running(module: module)
-        KivyAppFrame(session: session) {
-            Color.clear
-        }
-        .onAppear { session.appear(launcher: launcher, displayScale: displayScale, windowInput: windowInput) }
-        .onDisappear { session.disappear() }
-        .onChange(of: displayScale) { _, scale in session.displayScale = scale }
-    }
-}
-
-/// Fills what it is offered, and tells the session where that is in the
-/// window — the frame Kivy's slot is composited at.
-struct KivyAppFrame: Layout {
-    let session: KivyAppSession
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> Size {
-        proposal.replacingUnspecifiedDimensions()
-    }
-
-    func placeSubviews(in bounds: Rect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        for subview in subviews {
-            subview.place(at: bounds.origin, anchor: .topLeading, proposal: ProposedViewSize(bounds.size))
-        }
-        session.placed(in: bounds)
+        TextureView(source: session)
+            .onAppear { session.launcher = launcher }
+            .onChange(of: scenePhase, initial: true) { session.scenePhase = scenePhase }
     }
 }
 
 @MainActor
-final class KivyAppSession {
+final class KivyAppSession: TextureSource {
+    typealias Node = NucleantRenderNode
 
     /// The process's Kivy, once a KivyAppView has asked for it.
     static var current: KivyAppSession?
@@ -108,140 +83,130 @@ final class KivyAppSession {
         return session
     }
 
-    /// Laid out in a pass whose window hasn't drawn since: the window's next
-    /// draw — right after its pass — hands them its engine.
-    static var awaitingEngine: [KivyAppSession] = []
-
-    /// Gives `engine` to the sessions waiting for one; whether there were
-    /// any. Called by every `KivyRenderNode` the engine updates, so by the
-    /// first one updated in the draw that follows the pass that placed them.
-    static func handOver(_ engine: VulkanRenderEngine<KivyRenderNode>) -> Bool {
-        guard !awaitingEngine.isEmpty else { return false }
-        let sessions = awaitingEngine
-        awaitingEngine.removeAll()
-        for session in sessions { session.attach(engine) }
-        return true
-    }
-
     let module: String
-    var displayScale: Double = 1 {
-        didSet {
-            guard displayScale != oldValue, host != nil else { return }
-            try? launcher?.setDensity(displayScale)
-        }
-    }
+    /// The app's Python, from the view's environment.
+    var launcher: KivyLauncher?
+    /// Kivy's clock skips its ticks while the window is in the background:
+    /// nothing may reach the GPU then.
+    var scenePhase: ScenePhase = .active
 
-    /// The view's frame in its window, in points, as last laid out.
-    private(set) var bounds: Rect = .zero
-    private(set) weak var engine: VulkanRenderEngine<KivyRenderNode>?
-    /// In the tree: shown and ticked.
-    private(set) var isShown = false
+    /// The view's texture, while a view shows Kivy.
+    private(set) var texture: ViewTexture<NucleantRenderNode>?
+    /// Kivy's clock, while a view shows it: its `DisplaySync` callback.
+    private var clock: Int?
+    var isTicking: Bool { clock != nil }
 
-    private var launcher: KivyLauncher?
-    private var host: KivyHost?
-    /// The window's input over the view, for Kivy.
-    private(set) lazy var input = KivyInput { [weak self] event in self?.host?.push(event) }
-    private weak var windowInput: WindowInput?
-    private var node: KivyShaderNode<KivyRenderNode>?
-    private var container: KivyRenderNode?
     private var device: KivyGLDevice?
-    private var pixelSize = (width: 0, height: 0)
+    private var frames: KivyFrames?
+    private var host: KivyHost?
+    /// The view's input, for Kivy.
+    private(set) lazy var input = KivyInput { [weak self] event in self?.host?.push(event) }
+    /// What Kivy draws at: the texture's pixels, and its pixels per point.
+    private(set) var pixelSize = (width: 0, height: 0)
+    private(set) var scale: Double = 1
 
     init(module: String) {
         self.module = module
     }
 
-    /// The view's frame in pixels: where the slot is composited, and the
-    /// size Kivy draws at.
-    var pixelFrame: (x: Int, y: Int, width: Int, height: Int) {
-        let scale = displayScale > 0 ? displayScale : 1
-        return (
-            Int((bounds.minX * scale).rounded(.down)),
-            Int((bounds.minY * scale).rounded(.down)),
-            max(1, Int((bounds.width * scale).rounded(.up))),
-            max(1, Int((bounds.height * scale).rounded(.up)))
-        )
+    // MARK: - TextureSource
+
+    func textureDidChange(_ texture: ViewTexture<NucleantRenderNode>) {
+        self.texture = texture
+        follow(texture)
+        startClock()
     }
 
-    // MARK: - From the view
+    func textureDidDisappear(_ texture: ViewTexture<NucleantRenderNode>) {
+        guard self.texture === texture else { return }
+        self.texture = nil
+        stopClock()
+    }
 
-    func placed(in rect: Rect) {
-        bounds = rect
-        input.frame = rect
-        if engine == nil, !Self.awaitingEngine.contains(where: { $0 === self }) {
-            Self.awaitingEngine.append(self)
+    func textureInput(_ event: TextureInputEvent) {
+        input.handle(event)
+    }
+
+    /// Kivy has right clicks of its own.
+    func textureSecondaryDown(at point: Point) -> Bool {
+        input.secondaryDown(at: point)
+        return true
+    }
+
+    func textureSecondaryUp(at point: Point) {
+        input.secondaryUp(at: point)
+    }
+
+    // MARK: - Kivy's clock
+
+    private func startClock() {
+        guard clock == nil else { return }
+        clock = DisplaySync.newCallback(fps: DisplaySync.maxFPS) { [weak self] dt in
+            self?.tick(dt)
         }
     }
 
-    func appear(launcher: KivyLauncher, displayScale: Double, windowInput: WindowInput?) {
-        self.launcher = launcher
-        self.displayScale = displayScale > 0 ? displayScale : 1
-        self.windowInput = windowInput
-        windowInput?.delegate = input
-        isShown = true
-        container?.compositesToWindow = true
+    private func stopClock() {
+        guard let clock else { return }
+        DisplaySync.destroyCallback(fps: DisplaySync.maxFPS, index: clock)
+        self.clock = nil
     }
 
-    func disappear() {
-        isShown = false
-        if windowInput?.delegate === input { windowInput?.delegate = nil }
-        container?.compositesToWindow = false
-        Self.awaitingEngine.removeAll { $0 === self }
-    }
-
-    // MARK: - From the engine
-
-    private func attach(_ engine: VulkanRenderEngine<KivyRenderNode>) {
-        self.engine = engine
-        let previous = engine.onUpdate
-        engine.onUpdate = { [weak self] dt in
-            previous?(dt)
-            MainActor.assumeIsolated { self?.step(dt) }
-        }
-    }
-
-    /// One engine frame: start Kivy the first time, then follow the view's
-    /// frame and let Kivy run a pass of its loop, which presents into the
-    /// slot this frame composites.
-    private func step(_ dt: Double) {
-        guard isShown, let engine else { return }
-        guard let host, let container else {
-            start(engine)
+    /// One tick of Kivy's clock: start Kivy the first time, then let it run
+    /// a pass of its loop, which presents when it draws (`deliver`).
+    private func tick(_ dt: Double) {
+        guard texture != nil, scenePhase != .background else { return }
+        guard let host else {
+            start()
             return
-        }
-        let frame = pixelFrame
-        if (frame.width, frame.height) != pixelSize {
-            pixelSize = (frame.width, frame.height)
-            resizeSlot()
-            host.resize(metrics())
-        }
-        if let node {
-            container.compositeRect = SIMD4(Double(frame.x), Double(frame.y), Double(node.width), Double(node.height))
         }
         input.keyboard.readSystemKeyboard()
         host.tick(dt)
     }
 
-    private func start(_ engine: VulkanRenderEngine<KivyRenderNode>) {
-        guard host == nil, let launcher else { return }
-        guard launcher.isLaunched else {
-            print("KivyAppView: no Python; a KivyApp starts it at launch")
-            isShown = false
+    // MARK: - Kivy
+
+    /// The texture's size and scale, for Kivy: a new image to present into
+    /// at a new size, and Kivy told of it the way SDL would.
+    private func follow(_ texture: ViewTexture<NucleantRenderNode>) {
+        let size = (texture.pixelWidth, texture.pixelHeight)
+        let scaleChanged = texture.scale != scale
+        scale = texture.scale > 0 ? texture.scale : 1
+        guard let host, let device else {
+            pixelSize = size
             return
         }
-        let frame = pixelFrame
-        pixelSize = (frame.width, frame.height)
-        do {
-            let device = try KivyGLDevice(engine: engine)
-            let node = try KivyShaderNode<KivyRenderNode>.make(device: device, width: pixelSize.width, height: pixelSize.height)
-            let container = KivyRenderNode(id: Int.random(in: 1...Int.max), context: .kivy(node))
-            container.compositeRect = SIMD4(Double(frame.x), Double(frame.y), Double(node.width), Double(node.height))
-            container.observeContext()
-            engine.append(container)
+        if size != pixelSize {
+            pixelSize = size
+            do {
+                let frames = try KivyFrames(device: device, width: size.0, height: size.1)
+                self.frames = frames
+                if let gl = host.gl { frames.takePresents(of: gl) }
+            } catch {
+                print("KivyAppView: Kivy's image at \(size.0) x \(size.1) failed: \(error)")
+            }
+            host.resize(metrics())
+        }
+        if scaleChanged {
+            try? launcher?.setDensity(scale)
+        }
+    }
 
-            // As in KivyWindowGroup: where the app has the C api compiled in
-            // (the browser), the host registers before Kivy is imported;
-            // where it is libCKivyNUI, Kivy's modules load it first.
+    private func start() {
+        guard let launcher else { return }
+        guard launcher.isLaunched else {
+            print("KivyAppView: no Python; a KivyApp starts it at launch")
+            stopClock()
+            return
+        }
+        do {
+            let device = try KivyGLDevice.headless()
+            let frames = try KivyFrames(device: device, width: pixelSize.width, height: pixelSize.height)
+
+            // Where the app has the C api compiled in (the browser), the host
+            // registers before Kivy is imported at all — so Kivy's text and
+            // image providers, picked at its first import, see a host. Where
+            // it is libCKivyNUI, Kivy's modules load it, so they come first.
             let library: KivyNUILibrary
             if let linked = KivyNUILibrary.linkedIntoTheApp() {
                 library = linked
@@ -250,53 +215,42 @@ final class KivyAppSession {
                 library = try KivyNUILibrary.loadedByKivy()
             }
             let host = KivyHost(library: library, device: device, metrics: metrics())
-            host.onContextCreated = { [weak node] gl in
-                guard let node else { return }
-                gl.presentTarget = (node.image, Int(node.width), Int(node.height), VK_IMAGE_LAYOUT_UNDEFINED)
+            host.onContextCreated = { [weak self] gl in
+                MainActor.assumeIsolated {
+                    guard let frames = self?.frames else { return }
+                    frames.takePresents(of: gl)
+                }
             }
-            host.onPresent = { [weak node] in
-                node?.hasContent = true
-                node?.dirty.toggle()
+            host.onPresent = { [weak self] in
+                MainActor.assumeIsolated { self?.deliver() }
             }
             host.register()
             input.keyboard.connectSystemKeyboard(host)
 
             self.device = device
-            self.node = node
-            self.container = container
+            self.frames = frames
             self.host = host
-            try launcher.setDensity(displayScale)
+            try launcher.setDensity(scale)
             try launcher.runModule(module)
         } catch {
             print("KivyAppView: \(error)")
+            stopClock()
         }
+    }
+
+    /// Kivy presented, and its frame has finished: into the view's texture.
+    private func deliver() {
+        guard let texture, let frames else { return }
+        _ = frames.write(into: texture)
     }
 
     /// The view as Kivy sees its window, in points, from its pixels.
     private func metrics() -> KivyNUIWindowMetrics {
-        let scale = displayScale > 0 ? displayScale : 1
-        return KivyNUIWindowMetrics(
+        KivyNUIWindowMetrics(
             width: Int32((Double(pixelSize.width) / scale).rounded()),
             height: Int32((Double(pixelSize.height) / scale).rounded()),
             pixel_width: Int32(pixelSize.width), pixel_height: Int32(pixelSize.height),
             density: Float(scale), dpi: Float(96 * scale)
         )
-    }
-
-    private func resizeSlot() {
-        guard let node, let container, let device, let engine else { return }
-        do {
-            let old = try node.resize(device: device, width: pixelSize.width, height: pixelSize.height)
-            engine.invalidateComposite(id: container.id)
-            let vkDevice = device.device
-            engine.releaseAfterInFlightFrames {
-                vkDestroyImageView(vkDevice, old.view, nil)
-                vkDestroyImage(vkDevice, old.image, nil)
-                if let memory = old.memory { vkFreeMemory(vkDevice, memory, nil) }
-            }
-            host?.gl?.presentTarget = (node.image, Int(node.width), Int(node.height), VK_IMAGE_LAYOUT_UNDEFINED)
-        } catch {
-            print("KivyAppView: resizing Kivy's image failed: \(error)")
-        }
     }
 }

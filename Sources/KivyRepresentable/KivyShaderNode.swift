@@ -13,7 +13,7 @@ import NucleantVulkan
 @Observable
 public final class KivyShaderNode<ContainerNode: RenderContainerNode>: VulkanRenderNode, @unchecked Sendable {
 
-    public typealias Engine = VulkanRenderEngine<ContainerNode>
+    public typealias Device = VulkanRenderDevice<ContainerNode>
 
     @ObservationIgnored public var width:  UInt32
     @ObservationIgnored public var height: UInt32
@@ -47,17 +47,20 @@ public final class KivyShaderNode<ContainerNode: RenderContainerNode>: VulkanRen
         self.memory    = memory
     }
 
-    public func update(_ engine: Engine, slot: ContainerNode, cmd: VkCommandBuffer) {
+    public func update(_ device: Device, slot: ContainerNode, cmd: VkCommandBuffer) {
         guard hasContent else { return }
-        engine.readable.insert(slot.id)
+        device.readable.insert(slot.id)
     }
 
-    public func destroyResources(_ engine: Engine) {
-        vkDeviceWaitIdle(engine.device)
-        vkDestroyImageView(engine.device, imageView, nil)
-        vkDestroyImage(engine.device, image, nil)
-        if let memory {
-            vkFreeMemory(engine.device, memory, nil)
+    /// Free the image once no frame in flight, in any window, still
+    /// samples it.
+    public func destroyResources(_ device: Device) {
+        let vkDevice = device.device
+        let imageView = imageView, image = image, memory = memory
+        device.releaseAfterInFlightWork {
+            vkDestroyImageView(vkDevice, imageView, nil)
+            vkDestroyImage(vkDevice, image, nil)
+            if let memory { vkFreeMemory(vkDevice, memory, nil) }
         }
     }
 }

@@ -2,16 +2,15 @@
 //  KivyApp.swift
 //  KivyRepresentable
 //
-//  A `NucleantApp` whose windows render with `KivyRenderNode`, and which
-//  runs Python: launched once, before the app's windows, with the app's
-//  `site_packages`, and kept for its life. Its views get it as
-//  `@Environment(\.kivyLauncher)`; each `KivyWindowGroup` runs its own
+//  A `NucleantApp` that runs Python: launched once, before the app's
+//  windows, with the app's `site_packages`, and kept for its life. Its
+//  views get it as `@Environment(\.kivyLauncher)`; a `KivyAppView` runs its
 //  module in it.
 //
 
 import NucleantUI
 
-public protocol KivyApp: NucleantApp where RenderNode == KivyRenderNode {
+public protocol KivyApp: NucleantApp {
     /// The folder Python adds with `site.addsitedir` before any window runs
     /// its module: the app, Kivy and their dependencies
     /// (`uv pip install --target`).

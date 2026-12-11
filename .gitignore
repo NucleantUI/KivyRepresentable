@@ -32,3 +32,6 @@ pages/site/
 
 # Resolved fresh by each build (the dependencies follow branches).
 Package.resolved
+
+# Lock files stay local.
+uv.lock

@@ -4,7 +4,7 @@ import Foundation
 import PackageDescription
 
 /// Build against the sibling checkouts (`../NucleantVulkan`, `../NucleantUI`,
-/// `../NucleantSkia`)
+/// `../NucleantSkia`, `../NucleantApplication`)
 /// or against each repo's releases on GitHub (`nucleantDependencies()`), decided the same way as in NucleantSkia:
 /// `NUCLEANT_LOCAL_DEV=1|0` in the environment wins; otherwise local when the
 /// sibling checkouts exist next to this package.
@@ -19,14 +19,15 @@ let devMode: Bool = {
 /// The Nucleant packages this one is built on, from wherever `devMode` says.
 func nucleantDependencies() -> [Package.Dependency] {
     if devMode {
-        return ["NucleantVulkan", "NucleantUI", "NucleantSkia"].map { .package(path: "../\($0)") }
+        return ["NucleantVulkan", "NucleantUI", "NucleantSkia", "NucleantApplication"].map { .package(path: "../\($0)") }
     }
     // Each by version, up to its next minor: its new 0.0.x releases are
     // picked up as they come; its 0.1.0 only once its line here is moved to it.
     return [
-        .package(url: "https://github.com/NucleantUI/NucleantVulkan.git", .upToNextMinor(from: "0.0.1")),
-        .package(url: "https://github.com/NucleantUI/NucleantUI.git", .upToNextMinor(from: "0.0.1")),
-        .package(url: "https://github.com/NucleantUI/NucleantSkia.git", .upToNextMinor(from: "0.0.1")),
+        .package(url: "https://github.com/NucleantUI/NucleantVulkan.git", .upToNextMinor(from: "0.1.4")),
+        .package(url: "https://github.com/NucleantUI/NucleantUI.git", .upToNextMinor(from: "0.3.19")),
+        .package(url: "https://github.com/NucleantUI/NucleantSkia.git", .upToNextMinor(from: "0.1.0")),
+        .package(url: "https://github.com/NucleantUI/NucleantApplication.git", .upToNextMinor(from: "0.1.10")),
     ]
 }
 
@@ -97,6 +98,8 @@ let package = Package(
                 .product(name: "NucleantShader", package: "NucleantVulkan"),
                 .product(name: "NucleantUI", package: "NucleantUI"),
                 .product(name: "NucleantSkia", package: "NucleantSkia"),
+                // Kivy's display-synced clock (DisplaySync).
+                .product(name: "NucleantSync", package: "NucleantApplication"),
                 .product(name: "PySwiftKitStatic", package: "PySwiftKit"),
             ],
             // The page's side of the keyboard, which the browser's page
