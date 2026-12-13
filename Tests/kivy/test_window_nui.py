@@ -322,6 +322,151 @@ print('OK')
 '''
 
 
+# A widget library: its kv rule and widget class load as it is imported,
+# for the whole process.
+PRESSWIDGETS = r'''
+from kivy.core.window import Window
+from kivy.lang import Builder
+from kivy.uix.button import Button
+
+import shared
+
+Builder.load_string("""
+<PressMe>:
+    text: 'press me'
+
+<PressCaption@Label>:
+    text: 'a caption'
+""")
+
+
+class PressMe(Button):
+    def on_press(self):
+        # `Window` is the widget's own during its window's ticks.
+        shared.presses.append(('PressMe', tuple(Window.system_size)))
+'''
+
+# kv text with a root widget, and a class of its own.
+KV = r'''
+#:import shared shared
+#:import Window kivy.core.window.Window
+
+<KvButton@Button>:
+    on_press: shared.presses.append((self.text, tuple(Window.system_size)))
+
+BoxLayout:
+    KvButton:
+        text: 'from kv'
+'''
+
+
+WIDGETS_TEST = KIVY_ENV + 'KV = {!r}\n'.format(KV) + r'''
+from kivy.app import App
+from kivy.core.window.window_nui import run_widget, run_kv, close_app
+from kivy.context import get_default_context
+import shared
+
+# Kivy's warnings about kv and widget classes, from here on (the mock GL
+# has its own).
+import logging
+from kivy.logger import Logger
+warnings = []
+class Warnings(logging.Handler):
+    def emit(self, record):
+        message = record.getMessage()
+        if record.levelno >= logging.WARNING and message.startswith(('Factory:', 'Lang:')):
+            warnings.append(message)
+Logger.addHandler(Warnings())
+
+first = HostWindow(300, 200)
+second = HostWindow(200, 100)
+# A widget class by its import path, and kv text: each in a window of its
+# own, with no App.
+a = run_widget(first.address, 'presswidgets.PressMe')
+# The module's kv went into the window's Builder and the process's, its
+# class (`<PressCaption@Label>`) into their Factories once, quietly.
+assert not warnings, warnings
+b = run_kv(second.address, KV)
+process = get_default_context()
+
+assert a['RunningApp'].app is None and b['RunningApp'].app is None
+with a:
+    assert App.get_running_app() is None
+for context, size in ((a, [300, 200]), (b, [200, 100])):
+    assert context['Window'].system_size == size, context['Window'].system_size
+    assert context['EventLoop'].status == 'started', context['EventLoop'].status
+assert a['Window'] is not b['Window'] and a['Clock'] is not b['Clock']
+
+# The windows' roots: the class's instance, with its module's kv rule; the
+# kv text's root rule.
+(presser,) = a['Window'].children
+assert type(presser).__name__ == 'PressMe', presser
+assert presser.text == 'press me', presser.text
+(box,) = b['Window'].children
+assert type(box).__name__ == 'BoxLayout', box
+(kv_button,) = box.children
+assert kv_button.text == 'from kv', kv_button.text
+# The kv text's class is its own: not the process's, not the other window's.
+assert 'KvButton' in b['Factory'].classes
+assert 'KvButton' not in process['Factory'].classes
+assert 'KvButton' not in a['Factory'].classes
+# The imported module's classes are the whole process's.
+assert process['Factory'].classes['PressMe']['cls'] is type(presser)
+assert b['Factory'].classes['PressMe']['cls'] is type(presser)
+for context in (process, a, b):
+    assert 'PressCaption' in context['Factory'].classes
+with b:
+    assert b['Factory'].PressCaption().text == 'a caption'
+assert not warnings, warnings
+
+first.tick(3)
+second.tick(3)
+assert first.seen['presents'] >= 1 and second.seen['presents'] >= 1
+
+# Clicks reach the widget of the window they are pushed into.
+first.click(150, 100)
+first.tick(2)
+second.click(100, 50)
+second.tick(2)
+assert shared.presses == [('PressMe', (300, 200)), ('from kv', (200, 100))], shared.presses
+
+# Closing one leaves the other running.
+close_app(first.address)
+first.close()
+assert a['EventLoop'].status != 'started', a['EventLoop'].status
+assert first.seen['closes'] >= 1, first.seen
+second.click(100, 50)
+second.tick(2)
+assert shared.presses[-1] == ('from kv', (200, 100)), shared.presses
+
+# A quit from the host's window stops the widget's loop too.
+second.push(QUIT)
+second.tick(2)
+assert b['EventLoop'].status != 'started', b['EventLoop'].status
+assert second.seen['closes'] >= 1, second.seen
+close_app(second.address)
+second.close()
+
+# What is no widget is refused.
+third = HostWindow(100, 100)
+try:
+    run_widget(third.address, 'PressMe')
+except ValueError:
+    pass
+else:
+    raise AssertionError('a class with no module path was taken')
+try:
+    run_kv(third.address, '<Lone@Label>:\n    text: "no root"\n')
+except ValueError:
+    pass
+else:
+    raise AssertionError('kv text with no root widget was taken')
+close_app(third.address)
+third.close()
+print('OK')
+'''
+
+
 GL_TEST = KIVY_ENV.replace("'mock'", "'nui'") + r'''
 from kivy.graphics.cgl import cgl_init
 cgl_init()
@@ -355,7 +500,8 @@ GL_TABLE = ctypes.cast(table, ctypes.c_void_p)
 '''
 
 
-APP_MODULES = {'shared': SHARED, 'tapwidgets': TAPWIDGETS, 'tapper': TAPPER}
+APP_MODULES = {'shared': SHARED, 'tapwidgets': TAPWIDGETS, 'tapper': TAPPER,
+               'presswidgets': PRESSWIDGETS}
 
 
 def run(name, body, gl_table='GL_TABLE = None'):
@@ -386,6 +532,7 @@ if __name__ == '__main__':
     results = [
         run('window: an app runs from its window\'s ticks, click, quit', WINDOW_TEST),
         run('windows: two apps of one module side by side, each its own', TWO_APPS_TEST),
+        run('widgets: a widget class and kv text, each in a window, no App', WIDGETS_TEST),
         run('cgl_nui: Kivy GL calls reach the host table', GL_TEST, GL_TABLE),
     ]
     sys.exit(0 if all(results) else 1)
