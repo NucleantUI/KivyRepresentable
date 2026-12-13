@@ -35,3 +35,14 @@ Package.resolved
 
 # Lock files stay local.
 uv.lock
+
+# Build output in src/kivy: Cython C, compiled modules and generated
+# config (hand-written C, window_x11_*.c and libtess2, stays tracked).
+src/kivy/**/*.so
+src/kivy/**/*.c
+!src/kivy/core/window/window_x11_*.c
+!src/kivy/lib/libtess2/**/*.c
+src/kivy/graphics/cgl.h
+src/kivy/include/config.h
+src/kivy/include/config.pxi
+src/kivy/setupconfig.py

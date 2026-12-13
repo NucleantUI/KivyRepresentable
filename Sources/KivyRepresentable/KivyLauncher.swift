@@ -13,6 +13,7 @@
 
 import Foundation
 import CPython
+import PySwiftKit
 
 public final class KivyLauncher {
 
@@ -33,6 +34,8 @@ public final class KivyLauncher {
     /// Folders added with `site.addsitedir`: the app, Kivy and their
     /// dependencies, installed there by `uv pip install --target`.
     public var sitePackages: [String]
+    
+    var pySwiftImports: [PySwiftModuleImport]
     /// PYTHONHOME: the standard library's prefix. Nil: the prefix of the
     /// Python framework/library this process linked.
     public var home: String?
@@ -44,8 +47,9 @@ public final class KivyLauncher {
     /// Python is running and `onLaunch` has let go of the GIL.
     public var isLaunched: Bool { mainThreadState != nil }
 
-    public init(sitePackages: [String], home: String? = nil) {
+    public init(sitePackages: [String], pySwiftImports: [PySwiftModuleImport] = [], home: String? = nil) {
         self.sitePackages = sitePackages
+        self.pySwiftImports = pySwiftImports
         self.home = home
     }
 
@@ -90,6 +94,9 @@ public final class KivyLauncher {
             defer { PyMem_RawFree(wide) }
             try check(PyWideStringList_Append(&config.module_search_paths, wide))
         }
+        
+        addPySwiftImports()
+        
         try check(Py_InitializeFromConfig(&config))
         if let environment = layout.environmentToCopy() {
             let items = environment.map { "\(literal($0.key)): \(literal($0.value))" }.joined(separator: ", ")
@@ -99,6 +106,7 @@ public final class KivyLauncher {
         for path in sitePackages {
             try run("import site; site.addsitedir(\(literal(path)))", what: "site.addsitedir(\(path))")
         }
+        
     }
 
     /// Python is up: lets go of the GIL, so Kivy's callbacks (its ticks) and
@@ -221,4 +229,17 @@ public extension KivyLauncher {
             }
         }
     }
+    
+    private func addPySwiftImports() {
+            // add PySwiftMpdules to Python's import list
+            for _import in pySwiftImports {
+                #if DEBUG
+                print("Importing PySwiftModule:",String(cString: _import.name))
+                #endif
+                if PyImport_AppendInittab(_import.name, _import.module) == -1 {
+                    PyErr_Print()
+                    fatalError()
+                }
+            }
+        }
 }
