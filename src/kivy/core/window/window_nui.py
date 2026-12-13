@@ -17,17 +17,30 @@ Python. This window then:
   (`EventLoop.idle()`, then `mainloop()` here for the events). `App.run()`
   and `runTouchApp()` return instead of looping (`ticked_by_host`).
 
+The host runs any number of apps side by side in the one Python, each in a
+window of its own: `run_app(window, module)` runs `module` in the host's
+window `window`, in an `AppContext` — the app's own `Window`, `EventLoop`,
+`Clock`, kv rules (`Builder`), widget classes (`Factory`) and running `App`
+(kivy.context), current while the app runs and during each of its ticks.
+What a module loads as it is imported (kv rules, widget classes) is the
+whole process's, as the module is: every app gets it. `close_app(window)`
+stops it.
+
 Run with ``KIVY_WINDOW=nui`` and ``KIVY_GL_BACKEND=nui``, set by the host
 before it starts Python.
 '''
 
-__all__ = ('WindowNUI', )
+__all__ = ('WindowNUI', 'AppContext', 'run_app', 'close_app')
 
 import sys
 from kivy.logger import Logger
-from kivy.base import EventLoop, ExceptionManager, stopTouchApp
+from kivy.base import EventLoop, EventLoopBase, ExceptionManager, stopTouchApp
 from kivy.clock import Clock
 from kivy.config import Config
+from kivy.context import (
+    Context, get_default_context, new_context_instance)
+from kivy.factory import FactoryBase
+from kivy.lang import BuilderBase
 from kivy.core.window import WindowBase
 try:
     from kivy.core.window._window_nui import _WindowNUIStorage, is_hosted
@@ -125,10 +138,13 @@ class NUIMotionEvent(MotionEvent):
 
 class NUIMotionEventProvider(MotionEventProvider):
     '''SDL2MotionEventProvider for the host's finger events: normalized,
-    top-left, flipped here exactly as SDL's were.'''
-    win = None
-    q = deque()
-    touchmap = {}
+    top-left, flipped here exactly as SDL's were. One per window: its
+    fingers are its own.'''
+
+    def __init__(self, device, args):
+        super().__init__(device, args)
+        self.q = deque()
+        self.touchmap = {}
 
     def update(self, dispatch_fn):
         touchmap = self.touchmap
@@ -158,6 +174,9 @@ class NUIMotionEventProvider(MotionEventProvider):
 
 
 class WindowNUI(WindowBase):
+    '''One of the host's windows: `window` is its address (the host's
+    KivyNUIWindow). Each app the host runs has one, made in the app's
+    context (`run_app`).'''
 
     #: The host ticks the event loop; `App.run()` / `runTouchApp()` must
     #: return instead of running `EventLoop.mainloop()`.
@@ -167,18 +186,25 @@ class WindowNUI(WindowBase):
 
     managed_textinput = True
 
-    def __init__(self, **kwargs):
+    def __new__(cls, window=None, **kwargs):
         if not is_hosted():
             # Lets core_select_lib fall through to the next window provider.
             raise Exception(
                 'WindowNUI: no KivyRepresentable host has registered '
                 '(kivy_nui_set_host)')
+        if window is None:
+            # Kivy makes its window as kivy.core.window is imported; the host
+            # opens one per app instead (run_app), so that one is none.
+            return None
+        return super().__new__(cls)
+
+    def __init__(self, window=None, **kwargs):
         self._pause_loop = False
         self._cursor_entered = False
         self._drop_pos = None
         self._raw_mouse = (0, 0)
         self._nui_keyboard = None
-        self._win = _WindowNUIStorage()
+        self._win = _WindowNUIStorage(window)
         super(WindowNUI, self).__init__()
         self._mouse_x = self._mouse_y = -1
         self._meta_keys = (
@@ -244,7 +270,6 @@ class WindowNUI(WindowBase):
             return
 
         Logger.info('Window: auto add nui input provider')
-        NUIMotionEventProvider.win = self
         self._nui_provider = NUIMotionEventProvider('nui', '')
         EventLoop.add_input_provider(self._nui_provider)
         # EventLoop.stop() removes every provider, this one too; a host that
@@ -256,8 +281,8 @@ class WindowNUI(WindowBase):
 
     def _add_nui_provider(self, *largs):
         # Fingers of the run that stopped are gone with it.
-        NUIMotionEventProvider.q.clear()
-        NUIMotionEventProvider.touchmap.clear()
+        self._nui_provider.q.clear()
+        self._nui_provider.touchmap.clear()
         EventLoop.add_input_provider(self._nui_provider)
 
     def _update_density_and_dpi(self):
@@ -269,7 +294,13 @@ class WindowNUI(WindowBase):
     # MARK: - Driven by the host
 
     def _tick(self, dt):
-        '''One display-sync frame: one pass of `EventLoop.mainloop`.'''
+        '''One display-sync frame: one pass of `EventLoop.mainloop`, in the
+        context the window was made in (its app's).'''
+        _tick_process_clock(self._context)
+        with self._context:
+            self._tick_app(dt)
+
+    def _tick_app(self, dt):
         if EventLoop.status == 'idle':
             # The window exists from import on; the loop starts with
             # App.run() / runTouchApp(). Nothing to run until then.
@@ -306,7 +337,10 @@ class WindowNUI(WindowBase):
 
     def close(self):
         self._win.set_tick(None)
-        super(WindowNUI, self).close()
+        # Not WindowBase.close: it clears Kivy's texture caches and flushes
+        # GL for a context that is gone, and the host's lives on, other apps
+        # drawing in it.
+        self.dispatch('on_close')
         self._win.destroy_gl_context()
         self.initialized = False
         self._win.request_close()
@@ -403,7 +437,7 @@ class WindowNUI(WindowBase):
                 # WindowSDL only took fingers on ios/android because SDL also
                 # sent them for the trackpad on desktop; the host sends real
                 # touches only.
-                NUIMotionEventProvider.q.appendleft(event)
+                self._nui_provider.q.appendleft(event)
 
             elif action == 'mousemotion':
                 x, y = args
@@ -676,3 +710,131 @@ class WindowNUI(WindowBase):
     def unmap_key(self, key):
         if key in self.key_map:
             del self.key_map[key]
+
+
+# MARK: - Apps
+
+#: The apps running, by the address of their window.
+_apps = {}
+
+
+def _importing():
+    '''True while a module other than an app's own (`__main__`) runs its
+    top level. What it loads then — kv rules, widget classes — is loaded
+    once for the whole process, as the module is imported once, so every
+    app gets it.'''
+    frame = sys._getframe(2)
+    while frame is not None:
+        if frame.f_code.co_name == '<module>':
+            return frame.f_globals.get('__name__') != '__main__'
+        frame = frame.f_back
+    return False
+
+
+def _every(name, current):
+    '''The process's `name` (kivy.context), every running app's and
+    `current`, each once.'''
+    every = [current]
+    for context in [get_default_context()] + list(_apps.values()):
+        instance = context.get(name)
+        if instance is not None and all(instance is not i for i in every):
+            every.append(instance)
+    return every
+
+
+class _AppBuilder(BuilderBase):
+    '''An app's kv rules: the process's as the app starts, then its own, so
+    two apps of the same module load their kv once each. Rules a module
+    loads as it is imported go to every app (`_importing`).'''
+
+    def load_string(self, string, **kwargs):
+        if not _importing():
+            return BuilderBase.load_string(self, string, **kwargs)
+        loaded = None
+        for builder in _every('Builder', self):
+            root = BuilderBase.load_string(builder, string, **kwargs)
+            if builder is self:
+                loaded = root
+        return loaded
+
+
+class _AppFactory(FactoryBase):
+    '''An app's widget classes by name: the process's as the app starts,
+    then its own, so each app's `__main__` makes its classes of its own.
+    Classes a module defines as it is imported go to every app
+    (`_importing`).'''
+
+    def register(self, classname, *args, **kwargs):
+        if not _importing():
+            return FactoryBase.register(self, classname, *args, **kwargs)
+        for factory in _every('Factory', self):
+            FactoryBase.register(factory, classname, *args, **kwargs)
+
+
+class AppContext(Context):
+    '''Everything Kivy keeps one of, for one app of a host that runs
+    several side by side: the window the host opened for it (`window`, the
+    host's KivyNUIWindow address), and the app's own `EventLoop`, `Clock`,
+    `Builder`, `Factory` and running `App`. Pushed (kivy.context) while the
+    app's module runs (`run_app`) and for each of the window's ticks, so
+    those names are the app's wherever Kivy and the app use them.'''
+
+    def __init__(self, window):
+        super(AppContext, self).__init__()
+        if window in _apps:
+            raise ValueError(
+                'window_nui: an app already runs in window {:#x}'.format(
+                    window))
+        from kivy.app import _RunningApp
+        process = get_default_context()
+        self['Clock'] = new_context_instance('Clock')
+        self['EventLoop'] = EventLoopBase()
+        self['Builder'] = _AppBuilder.create_from(process['Builder'])
+        self['Factory'] = _AppFactory.create_from(process['Factory'])
+        self['RunningApp'] = _RunningApp()
+        with self:
+            # Made in the app's context: its triggers run on the app's
+            # clock, and it is the app's event loop's window.
+            self['Window'] = WindowNUI(window=window)
+        # From here on, what modules load as they are imported is the app's
+        # too (`_every`), and `close_app` finds it.
+        _apps[window] = self
+
+
+def _tick_process_clock(context):
+    '''The process's own clock, outside any app's context, ticked with the
+    apps: what was scheduled outside an app runs on it — GL objects
+    collected outside one are deleted through it (graphics/context.pyx).'''
+    process = get_default_context()
+    if context is not process:
+        process['Clock'].tick()
+
+
+def run_app(window, module):
+    '''Runs `module` as `__main__` in the host's window at address `window`:
+    an app of its own (`AppContext`), beside any others. Its `App.run()`
+    returns once the app is up; the window's ticks run it from then on.'''
+    import runpy
+    context = AppContext(window)
+    with context:
+        runpy.run_module(module, run_name='__main__', alter_sys=True)
+    return context
+
+
+def close_app(window):
+    '''Stops the app in the host's window at address `window`, if one runs
+    there, and closes the window on Kivy's side: its ticks stop and its GL
+    context goes. The host closes its own side after.'''
+    context = _apps.pop(window, None)
+    if context is None:
+        return
+    from kivy.app import App
+    with context:
+        app = App.get_running_app()
+        if app is not None:
+            app._stop()
+        else:
+            stopTouchApp()
+        nui_window = context['Window']
+        if nui_window.initialized:
+            nui_window.close()

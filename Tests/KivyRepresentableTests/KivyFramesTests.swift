@@ -37,7 +37,7 @@ struct KivyFramesTests {
     @Test func readbackFramesHoldThePresentRowZeroOnTopAsBGRA() throws {
         let gl = try drawHalves()
         let frames = try KivyReadbackFrames(device: KivyGLTests.device(), width: 64, height: 64)
-        frames.takePresents(of: gl)
+        frames.takePresents(into: gl.surface)
         gl.present()
         let pixels = frames.pixels()
         #expect(pixels.count == 64 * 64 * 4)
@@ -48,7 +48,7 @@ struct KivyFramesTests {
     @Test func readbackFramesFollowEachPresent() throws {
         let gl = try drawHalves()
         let frames = try KivyReadbackFrames(device: KivyGLTests.device(), width: 64, height: 64)
-        frames.takePresents(of: gl)
+        frames.takePresents(into: gl.surface)
         gl.present()
         _ = frames.pixels()
         let t = KivyGL.table.pointee
@@ -62,7 +62,7 @@ struct KivyFramesTests {
     @Test func surfaceFramesHoldThePresentRowZeroOnTopAsBGRA() throws {
         let gl = try drawHalves()
         let frames = try KivySurfaceFrames(device: KivyGLTests.device(), width: 64, height: 64)
-        frames.takePresents(of: gl)
+        frames.takePresents(into: gl.surface)
         gl.present()
         let pixels = frames.pixels()
         #expect(pixels.count == 64 * 64 * 4)
@@ -74,7 +74,7 @@ struct KivyFramesTests {
         // Framebuffer 0 at 64 x 64 into a 32 x 16 surface: the halves stay.
         let gl = try drawHalves()
         let frames = try KivySurfaceFrames(device: KivyGLTests.device(), width: 32, height: 16)
-        frames.takePresents(of: gl)
+        frames.takePresents(into: gl.surface)
         gl.present()
         let pixels = frames.pixels()
         #expect(pixel(pixels, width: 32, x: 16, y: 2) == greenBGRA)

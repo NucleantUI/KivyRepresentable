@@ -85,10 +85,10 @@ final class KivyReadbackFrames {
         target.destroy()
     }
 
-    /// Points `gl`'s presents here.
-    func takePresents(of gl: KivyGL) {
-        gl.presentTarget = (target.image, width, height, VK_IMAGE_LAYOUT_UNDEFINED)
-        gl.presentCopyTarget = nil
+    /// Points the presents of `surface` (a window.s framebuffer 0) here.
+    func takePresents(into surface: KivyGLSurface) {
+        surface.presentTarget = (target.image, width, height, VK_IMAGE_LAYOUT_UNDEFINED)
+        surface.presentCopyTarget = nil
     }
 
     /// The last frame Kivy presented, into the view's texture. False when

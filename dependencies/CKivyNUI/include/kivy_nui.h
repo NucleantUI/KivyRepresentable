@@ -14,16 +14,24 @@
  * calls, it only ever talks to this library, never to the other side
  * directly.
  *
+ * There is one host, and one Kivy GL context: the host's GLES2. Kivy runs
+ * any number of apps in it, side by side in the same Python, each in a
+ * window of its own (`KivyNUIWindow`): its own framebuffer 0, metrics,
+ * event queue and tick.
+ *
  * Order of events:
  *   1. The host registers itself (`kivy_nui_set_host`), then starts Python.
- *   2. Kivy picks the `nui` window / cgl backend (`kivy_nui_is_hosted`),
- *      asks for a GL context (`kivy_nui_create_gl_context`, from
+ *   2. For each app, the host opens a window (`kivy_nui_open_window`) and
+ *      has Kivy run the app in it (window_nui.py `run_app`, given the
+ *      window's address).
+ *   3. Kivy picks the `nui` window / cgl backend (`kivy_nui_is_hosted`),
+ *      asks for the window's GL context (`kivy_nui_create_gl_context`, from
  *      ngl_nui.pyx — what EGL is to ANGLE), copies the host's GLES2 table
- *      (`kivy_nui_gl`, kivy_nui_gl.h) into its own, and registers its tick
- *      (`kivy_nui_set_kivy`).
- *   3. Every display-sync frame the host calls `kivy_nui_tick`; Kivy drains
- *      `kivy_nui_poll_event`, runs its clock and draws, then calls
- *      `kivy_nui_present`.
+ *      (`kivy_nui_gl`, kivy_nui_gl.h) into its own, and registers the
+ *      window's tick (`kivy_nui_set_kivy`).
+ *   4. Every display-sync frame the host calls `kivy_nui_tick` for each
+ *      window; Kivy drains that window's `kivy_nui_poll_event`, runs the
+ *      app's clock and draws, then calls `kivy_nui_present` for it.
  *
  * Everything here is called on the main thread.
  *
@@ -52,7 +60,7 @@ extern "C" {
 
 #define KIVY_NUI_API __attribute__((visibility("default")))
 
-#define KIVY_NUI_API_VERSION 1
+#define KIVY_NUI_API_VERSION 2
 
 /* MARK: - Window metrics */
 
@@ -210,27 +218,11 @@ typedef struct KivyNUIHost {
     /* Passed back as the first argument of every callback. */
     void *context;
 
-    /* GPU. The host's GLES2 implementation, rendering into the shared image
-       the shader node draws (framebuffer 0); see kivy_nui_gl.h. Must stay
-       valid while the host is registered. */
+    /* GPU. The host's GLES2 implementation, the one GL context every
+       window's app draws in; framebuffer 0 is the window being ticked's
+       (`KivyNUIWindowHost`). See kivy_nui_gl.h. Must stay valid while the
+       host is registered. */
     const KivyNUIGL *gl;
-    /* Kivy's window wants a GL context (ngl_nui.pyx `create_context`), or
-       is done with it. The host sets up its GL then, framebuffer 0 at the
-       window's pixel size, and drops it on destroy. False when it can't. */
-    bool (*create_gl_context)(void *context);
-    void (*destroy_gl_context)(void *context);
-    /* Kivy finished a frame into framebuffer 0 (Window.flip). */
-    void (*present)(void *context);
-
-    /* Window. */
-    void (*get_window_metrics)(void *context, KivyNUIWindowMetrics *out);
-    void (*set_title)(void *context, const char *utf8);
-    void (*set_system_cursor)(void *context, KivyNUICursor cursor);
-    void (*set_cursor_visible)(void *context, bool visible);
-    void (*show_keyboard)(void *context);
-    void (*hide_keyboard)(void *context);
-    /* Kivy asked to close (App.stop / Window.close). */
-    void (*request_close)(void *context);
 
     /* Text and images, drawn by the host straight into a texture's image
        (texture = the GL name Kivy got from glGenTextures). Kivy's canvas
@@ -266,6 +258,53 @@ KIVY_NUI_API void kivy_nui_set_host(const KivyNUIHost *host);
    only usable inside the Swift host. */
 KIVY_NUI_API bool kivy_nui_is_hosted(void);
 
+/* MARK: - Windows */
+
+/* One of Kivy's windows: one app. Opened by the host, which hands its
+   address to Kivy (window_nui.py `run_app`). Owned by the library, which
+   frees it once the host has closed it and Kivy has let go of it. */
+typedef struct KivyNUIWindow KivyNUIWindow;
+
+/* The host's side of one window. */
+typedef struct KivyNUIWindowHost {
+    /* Passed back as the first argument of every callback. */
+    void *context;
+
+    /* Kivy's window wants its GL context (ngl_nui.pyx `create_context`),
+       or is done with it. The host makes the window's framebuffer 0 then,
+       at the window's pixel size, and drops it on destroy. False when it
+       can't. */
+    bool (*create_gl_context)(void *context);
+    void (*destroy_gl_context)(void *context);
+    /* Called before each of the window's ticks (`kivy_nui_tick`): the
+       window's framebuffer 0 becomes the current one, what Kivy draws into
+       until another window's is made current. */
+    void (*make_current)(void *context);
+    /* Kivy finished a frame into the window's framebuffer 0 (Window.flip). */
+    void (*present)(void *context);
+
+    void (*get_window_metrics)(void *context, KivyNUIWindowMetrics *out);
+    void (*set_title)(void *context, const char *utf8);
+    void (*set_system_cursor)(void *context, KivyNUICursor cursor);
+    void (*set_cursor_visible)(void *context, bool visible);
+    void (*show_keyboard)(void *context);
+    void (*hide_keyboard)(void *context);
+    /* Kivy asked to close (App.stop / Window.close). */
+    void (*request_close)(void *context);
+} KivyNUIWindowHost;
+
+/* A new window. The table is copied. NULL when out of memory. */
+KIVY_NUI_API KivyNUIWindow *kivy_nui_open_window(const KivyNUIWindowHost *host);
+/* The host is done with `window`: its callbacks are no longer called, and
+   events still queued are dropped. Kivy's calls on it do nothing from then
+   on; the memory goes once Kivy has let go too (`kivy_nui_release_window`). */
+KIVY_NUI_API void kivy_nui_close_window(KivyNUIWindow *window);
+
+/* Kivy holds on to `window` (`_WindowNUIStorage`), so it outlives the
+   host's close until Kivy lets go. */
+KIVY_NUI_API void kivy_nui_retain_window(KivyNUIWindow *window);
+KIVY_NUI_API void kivy_nui_release_window(KivyNUIWindow *window);
+
 /* MARK: - Kivy side (registered by `_window_nui.pyx`) */
 
 typedef struct KivyNUIKivy {
@@ -273,31 +312,34 @@ typedef struct KivyNUIKivy {
     void *context;
 
     /* One display-sync frame. `dt` is seconds since the previous tick.
-       Kivy drains `kivy_nui_poll_event`, ticks its clock, draws and calls
-       `kivy_nui_present` — what one pass of its own main loop did. */
+       Kivy drains the window's `kivy_nui_poll_event`, ticks the app's
+       clock, draws and calls `kivy_nui_present` — what one pass of its own
+       main loop did. */
     void (*tick)(void *context, double dt);
 } KivyNUIKivy;
 
-/* Registers Kivy. The table is copied; NULL unregisters. */
-KIVY_NUI_API void kivy_nui_set_kivy(const KivyNUIKivy *kivy);
+/* Registers Kivy's side of `window`. The table is copied; NULL
+   unregisters. */
+KIVY_NUI_API void kivy_nui_set_kivy(KivyNUIWindow *window, const KivyNUIKivy *kivy);
 
 /* MARK: - Called by Kivy (forwarded to the host) */
 
 /* The host's GLES2 table, for `cgl_nui.pyx` to copy into Kivy's
    `GLES2_Context`. NULL when no host is registered. */
 KIVY_NUI_API const KivyNUIGL *kivy_nui_gl(void);
-/* False when no host is registered or it couldn't make one. */
-KIVY_NUI_API bool kivy_nui_create_gl_context(void);
-KIVY_NUI_API void kivy_nui_destroy_gl_context(void);
-KIVY_NUI_API void kivy_nui_present(void);
+/* False when the window is closed or the host couldn't make one. */
+KIVY_NUI_API bool kivy_nui_create_gl_context(KivyNUIWindow *window);
+KIVY_NUI_API void kivy_nui_destroy_gl_context(KivyNUIWindow *window);
+KIVY_NUI_API void kivy_nui_present(KivyNUIWindow *window);
 
-KIVY_NUI_API void kivy_nui_get_window_metrics(KivyNUIWindowMetrics *out);
-KIVY_NUI_API void kivy_nui_set_title(const char *utf8);
-KIVY_NUI_API void kivy_nui_set_system_cursor(KivyNUICursor cursor);
-KIVY_NUI_API void kivy_nui_set_cursor_visible(bool visible);
-KIVY_NUI_API void kivy_nui_show_keyboard(void);
-KIVY_NUI_API void kivy_nui_hide_keyboard(void);
-KIVY_NUI_API void kivy_nui_request_close(void);
+/* All zero once the window is closed. */
+KIVY_NUI_API void kivy_nui_get_window_metrics(KivyNUIWindow *window, KivyNUIWindowMetrics *out);
+KIVY_NUI_API void kivy_nui_set_title(KivyNUIWindow *window, const char *utf8);
+KIVY_NUI_API void kivy_nui_set_system_cursor(KivyNUIWindow *window, KivyNUICursor cursor);
+KIVY_NUI_API void kivy_nui_set_cursor_visible(KivyNUIWindow *window, bool visible);
+KIVY_NUI_API void kivy_nui_show_keyboard(KivyNUIWindow *window);
+KIVY_NUI_API void kivy_nui_hide_keyboard(KivyNUIWindow *window);
+KIVY_NUI_API void kivy_nui_request_close(KivyNUIWindow *window);
 
 /* Text and images (see `KivyNUIHost`). False without a host. */
 /* True when the registered host draws text and images (all of the calls
@@ -316,19 +358,20 @@ KIVY_NUI_API bool kivy_nui_draw_image(uint32_t texture, int32_t width, int32_t h
 KIVY_NUI_API bool kivy_nui_image_pixels(const void *data, size_t size,
                                         uint8_t *out, size_t out_size);
 
-/* Takes the oldest queued event into `out`. False when the queue is empty,
-   the way SDL_PollEvent returns 0. */
-KIVY_NUI_API bool kivy_nui_poll_event(KivyNUIEvent *out);
+/* Takes the oldest event queued for `window` into `out`. False when the
+   queue is empty, the way SDL_PollEvent returns 0. */
+KIVY_NUI_API bool kivy_nui_poll_event(KivyNUIWindow *window, KivyNUIEvent *out);
 
 /* MARK: - Called by the host (forwarded to Kivy) */
 
-/* Queues an event for Kivy's next `kivy_nui_poll_event`. DROP_* strings are
-   copied. */
-KIVY_NUI_API void kivy_nui_push_event(const KivyNUIEvent *event);
+/* Queues an event for Kivy's next `kivy_nui_poll_event` on `window`.
+   DROP_* strings are copied. */
+KIVY_NUI_API void kivy_nui_push_event(KivyNUIWindow *window, const KivyNUIEvent *event);
 
-/* Runs Kivy's tick, if Kivy is registered. Called from the host's
-   DisplaySync callback. */
-KIVY_NUI_API void kivy_nui_tick(double dt);
+/* Makes the window's framebuffer 0 current (the host's `make_current`),
+   then runs Kivy's tick of `window`, if Kivy has registered one. Called
+   from the host's DisplaySync callback. */
+KIVY_NUI_API void kivy_nui_tick(KivyNUIWindow *window, double dt);
 
 #ifdef __cplusplus
 }

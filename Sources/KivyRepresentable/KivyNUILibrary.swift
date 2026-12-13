@@ -14,9 +14,11 @@ import CKivyNUI
 
 public struct KivyNUILibrary: @unchecked Sendable {
     public let setHost: @convention(c) (UnsafePointer<KivyNUIHost>?) -> Void
-    public let pushEvent: @convention(c) (UnsafePointer<KivyNUIEvent>?) -> Void
-    public let tick: @convention(c) (Double) -> Void
     public let isHosted: @convention(c) () -> Bool
+    public let openWindow: @convention(c) (UnsafePointer<KivyNUIWindowHost>?) -> OpaquePointer?
+    public let closeWindow: @convention(c) (OpaquePointer?) -> Void
+    public let pushEvent: @convention(c) (OpaquePointer?, UnsafePointer<KivyNUIEvent>?) -> Void
+    public let tick: @convention(c) (OpaquePointer?, Double) -> Void
 
     public enum LoadError: Error, CustomStringConvertible {
         case open(String)

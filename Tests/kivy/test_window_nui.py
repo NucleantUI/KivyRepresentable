@@ -2,12 +2,13 @@
 Kivy's `nui` window and cgl backend against a host registered from Python.
 
 Plays the part of the Swift host through ctypes: registers a KivyNUIHost
-with libCKivyNUI, pushes events into its queue and ticks it, the way the
-host's DisplaySync callback will. Each test runs in its own Python process,
-because Kivy's window and GL backend are chosen once per process.
+with libCKivyNUI, opens windows (KivyNUIWindowHost), runs an app in each
+(window_nui `run_app`), pushes events into a window's queue and ticks it, the
+way the host's DisplaySync callbacks will. Each test runs in its own Python
+process, because Kivy's GL backend is chosen once per process.
 
-Needs `swift build --target CKivyNUI` and kivy2x built with USE_NUI=1 (see
-kivy-notes.md). Run from the package root:
+Needs `swift build --product CKivyNUI` and Kivy (src) built with USE_NUI=1
+(see kivy-notes.md). Run from the package root:
 
     python3 Tests/kivy/test_window_nui.py
 '''
@@ -19,12 +20,12 @@ import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 # KIVY_NUI_INSTALLED=1: test the Kivy installed in this Python (the wheel)
-# instead of the kivy2x checkout.
-KIVY = None if os.environ.get('KIVY_NUI_INSTALLED') else os.path.join(ROOT, 'kivy2x')
+# instead of the src checkout.
+KIVY = None if os.environ.get('KIVY_NUI_INSTALLED') else os.path.join(ROOT, 'src')
 LIB = os.path.join(ROOT, '.build', 'debug', 'libCKivyNUI.dylib')
 
 
-# The host side, shared by both child processes.
+# The host side, shared by every child process.
 HOST = r'''
 import ctypes, os, sys
 if KIVY:
@@ -44,9 +45,17 @@ BOOLFN = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_bool)
 CONTEXTFN = ctypes.CFUNCTYPE(ctypes.c_bool, ctypes.c_void_p)
 
 class Host(ctypes.Structure):
+    # The text and image callbacks stay NULL: Kivy's own providers then.
     _fields_ = [('context', ctypes.c_void_p), ('gl', ctypes.c_void_p),
+                ('text_extents', ctypes.c_void_p), ('font_metrics', ctypes.c_void_p),
+                ('draw_text', ctypes.c_void_p), ('image_size', ctypes.c_void_p),
+                ('draw_image', ctypes.c_void_p), ('image_pixels', ctypes.c_void_p)]
+
+class WindowHost(ctypes.Structure):
+    _fields_ = [('context', ctypes.c_void_p),
                 ('create_gl_context', CONTEXTFN), ('destroy_gl_context', VOIDFN),
-                ('present', VOIDFN), ('get_window_metrics', METRICSFN),
+                ('make_current', VOIDFN), ('present', VOIDFN),
+                ('get_window_metrics', METRICSFN),
                 ('set_title', TITLEFN), ('set_system_cursor', INTFN),
                 ('set_cursor_visible', BOOLFN), ('show_keyboard', VOIDFN),
                 ('hide_keyboard', VOIDFN), ('request_close', VOIDFN)]
@@ -63,95 +72,257 @@ class Event(ctypes.Structure):
 # kivy_nui.h KivyNUIEventType order.
 QUIT, MOUSE_MOTION, MOUSE_BUTTON_DOWN, MOUSE_BUTTON_UP = 1, 2, 3, 4
 
-seen = {'presents': 0, 'titles': [], 'closes': 0}
-def _present(ctx): seen['presents'] += 1
-def _metrics(ctx, out):
-    out.contents.width, out.contents.height = 400, 300
-    out.contents.pixel_width, out.contents.pixel_height = 800, 600
-    out.contents.density, out.contents.dpi = 2.0, 192.0
-def _title(ctx, utf8): seen['titles'].append(utf8.decode())
-def _close(ctx): seen['closes'] += 1
-def _noop(ctx, *a): pass
+lib.kivy_nui_open_window.restype = ctypes.c_void_p
+lib.kivy_nui_open_window.argtypes = [ctypes.POINTER(WindowHost)]
+lib.kivy_nui_close_window.argtypes = [ctypes.c_void_p]
+lib.kivy_nui_push_event.argtypes = [ctypes.c_void_p, ctypes.POINTER(Event)]
+lib.kivy_nui_tick.argtypes = [ctypes.c_void_p, ctypes.c_double]
 
-# Only the mock GL is used here, which never asks for a context.
-callbacks = [CONTEXTFN(lambda ctx: False), VOIDFN(_noop), VOIDFN(_present), METRICSFN(_metrics), TITLEFN(_title),
-             INTFN(_noop), BOOLFN(_noop), VOIDFN(_noop), VOIDFN(_noop),
-             VOIDFN(_close)]
-host = Host(None, GL_TABLE, *callbacks)
+host = Host(None, GL_TABLE)
 lib.kivy_nui_set_host(ctypes.byref(host))
-lib.kivy_nui_tick.argtypes = [ctypes.c_double]
 
-def push(type_, x=0, y=0, button=0):
-    e = Event()
-    e.type = type_
-    e.u.mouse = Mouse(x, y, button)
-    lib.kivy_nui_push_event(ctypes.byref(e))
+# Which window was made current last: each tick makes its own current first.
+current = []
 
-def tick(n=1):
-    for _ in range(n):
-        lib.kivy_nui_tick(1 / 60.)
+class HostWindow:
+    """One window of the host: its callbacks, what they saw, its queue."""
+
+    def __init__(self, width, height, density=2.0):
+        self.seen = {'presents': 0, 'titles': [], 'closes': 0}
+        def _present(ctx): self.seen['presents'] += 1
+        def _metrics(ctx, out):
+            out.contents.width, out.contents.height = width, height
+            out.contents.pixel_width = int(width * density)
+            out.contents.pixel_height = int(height * density)
+            out.contents.density, out.contents.dpi = density, 96 * density
+        def _title(ctx, utf8): self.seen['titles'].append(utf8.decode())
+        def _close(ctx): self.seen['closes'] += 1
+        def _current(ctx): current.append(self)
+        def _noop(ctx, *a): pass
+        # Only the mock GL is used here, which never asks for a context.
+        self.callbacks = [
+            CONTEXTFN(lambda ctx: False), VOIDFN(_noop), VOIDFN(_current),
+            VOIDFN(_present), METRICSFN(_metrics), TITLEFN(_title),
+            INTFN(_noop), BOOLFN(_noop), VOIDFN(_noop), VOIDFN(_noop),
+            VOIDFN(_close)]
+        self.table = WindowHost(None, *self.callbacks)
+        self.address = lib.kivy_nui_open_window(ctypes.byref(self.table))
+        assert self.address
+
+    def push(self, type_, x=0, y=0, button=0):
+        e = Event()
+        e.type = type_
+        e.u.mouse = Mouse(x, y, button)
+        lib.kivy_nui_push_event(self.address, ctypes.byref(e))
+
+    def tick(self, n=1):
+        for _ in range(n):
+            lib.kivy_nui_tick(self.address, 1 / 60.)
+
+    def click(self, x, y):
+        self.push(MOUSE_BUTTON_DOWN, x, y, 1)
+        self.push(MOUSE_BUTTON_UP, x, y, 1)
+
+    def close(self):
+        lib.kivy_nui_close_window(self.address)
 '''
 
 
-WINDOW_TEST = r'''
+KIVY_ENV = r'''
 os.environ['KIVY_WINDOW'] = 'nui'
-os.environ['KIVY_GL_BACKEND'] = 'mock'   # no GL on the host yet
+os.environ['KIVY_GL_BACKEND'] = 'mock'   # no GL on the host here
 os.environ['KIVY_NO_ARGS'] = '1'
 os.environ['KIVY_NO_CONFIG'] = '1'
+'''
 
-from kivy.app import App
-from kivy.uix.button import Button
-from kivy.core.window import Window
 
-assert type(Window).__name__ == 'WindowNUI', type(Window)
-assert Window.system_size == [400, 300], Window.system_size
-assert Window._density == 2.0, Window._density
-
+# What both apps share: a plain module, imported once, so one list for all.
+SHARED = r'''
 presses = []
+stops = []
+'''
+
+# A module the app imports: what it loads at import (a kv rule, a widget
+# class) is the process's, so every app has it, once.
+TAPWIDGETS = r'''
+from kivy.lang import Builder
+from kivy.uix.label import Label
+
+Builder.load_string("""
+<SharedLabel>:
+    text: 'shared'
+""")
+
+
+class SharedLabel(Label):
+    pass
+'''
+
+# The app, run as `__main__` by run_app: its kv rule and widget class are its
+# own, loaded again by a second app of the same module.
+TAPPER = r'''
+from kivy.app import App
+from kivy.core.window import Window
+from kivy.lang import Builder
+from kivy.uix.button import Button
+
+import shared
+from tapwidgets import SharedLabel
+
+Builder.load_string("""
+<TapButton>:
+    text: 'tap'
+""")
+
+
+class TapButton(Button):
+    def on_press(self):
+        # `Window` is the app's own during its ticks.
+        shared.presses.append(tuple(Window.system_size))
+
 
 class Tapper(App):
     title = 'nui test'
+
     def build(self):
-        b = Button(text='tap')
-        b.bind(on_press=lambda *_: presses.append(1))
-        return b
+        return TapButton()
 
-stopped = []
-app = Tapper()
-app.bind(on_stop=lambda *_: stopped.append(1))
+    def on_stop(self):
+        shared.stops.append(tuple(Window.system_size))
 
-# Returns right away: the host's ticks drive the loop from here.
-app.run()
-assert App.get_running_app() is app
-tick(3)
-assert seen['presents'] >= 1, seen
-assert 'nui test' in seen['titles'], seen
+
+Tapper().run()
+'''
+
+
+WINDOW_TEST = KIVY_ENV + r'''
+from kivy.app import App
+from kivy.core.window import Window
+from kivy.core.window.window_nui import run_app, close_app
+import shared
+
+# The nui window makes none as Kivy starts: each app gets the host's.
+assert not Window, Window
+
+window = HostWindow(400, 300)
+# Returns once the app is up: the host's ticks drive its loop from here.
+context = run_app(window.address, 'tapper')
+app_window = context['Window']
+assert type(app_window).__name__ == 'WindowNUI', type(app_window)
+assert app_window.system_size == [400, 300], app_window.system_size
+assert app_window._density == 2.0, app_window._density
+app = context['RunningApp'].app
+assert type(app).__name__ == 'Tapper', app
+# Outside the app's context, no app runs.
+assert App.get_running_app() is None
+with context:
+    assert App.get_running_app() is app
+
+window.tick(3)
+assert window.seen['presents'] >= 1, window.seen
+assert 'nui test' in window.seen['titles'], window.seen
+assert current and all(w is window for w in current)
 
 # A click in the middle of the window, in SDL's top-left coordinates.
-push(MOUSE_BUTTON_DOWN, 200, 150, 1)
-push(MOUSE_BUTTON_UP, 200, 150, 1)
-tick(3)
-assert presses == [1], presses
+window.click(200, 150)
+window.tick(3)
+assert shared.presses == [(400, 300)], shared.presses
 # Kivy flipped y itself: 300 - 1 - 150 = 149 points, x2 density.
-assert Window.mouse_pos == (400, 298), Window.mouse_pos
+assert app_window.mouse_pos == (400, 298), app_window.mouse_pos
 
-push(QUIT)
-tick(2)
-assert stopped == [1], stopped
-assert seen['closes'] >= 1, seen
-assert App.get_running_app() is None
+window.push(QUIT)
+window.tick(2)
+assert shared.stops == [(400, 300)], shared.stops
+assert window.seen['closes'] >= 1, window.seen
+assert context['RunningApp'].app is None
 # The tick is unregistered: more ticks reach nothing.
-tick(2)
+window.tick(2)
+close_app(window.address)
+window.close()
 print('OK')
 '''
 
 
-GL_TEST = r'''
-os.environ['KIVY_WINDOW'] = 'nui'
-os.environ['KIVY_GL_BACKEND'] = 'nui'
-os.environ['KIVY_NO_ARGS'] = '1'
-os.environ['KIVY_NO_CONFIG'] = '1'
+TWO_APPS_TEST = KIVY_ENV + r'''
+from kivy.clock import Clock
+from kivy.core.window.window_nui import run_app, close_app
+import shared
 
+first = HostWindow(400, 300)
+second = HostWindow(200, 100)
+# The same module, twice: two apps, side by side in this Python.
+a = run_app(first.address, 'tapper')
+b = run_app(second.address, 'tapper')
+
+for context, size in ((a, [400, 300]), (b, [200, 100])):
+    assert context['Window'].system_size == size, context['Window'].system_size
+assert a['Window'] is not b['Window']
+assert a['EventLoop'] is not b['EventLoop']
+assert a['Clock'] is not b['Clock']
+assert a['RunningApp'].app is not b['RunningApp'].app
+
+# Each app's widget class is its own; the process has neither.
+from kivy.context import get_default_context
+process = get_default_context()
+tap_a = a['Factory'].classes['TapButton']['cls']
+tap_b = b['Factory'].classes['TapButton']['cls']
+assert tap_a is not tap_b, (tap_a, tap_b)
+assert 'TapButton' not in process['Factory'].classes
+# What the imported module registered, every app has.
+shared_label = process['Factory'].classes['SharedLabel']['cls']
+assert a['Factory'].classes['SharedLabel']['cls'] is shared_label
+assert b['Factory'].classes['SharedLabel']['cls'] is shared_label
+
+# Each rule once in each app: the app's own, and the imported module's.
+# (Widgets are made in an app: they need its window.)
+with a:
+    tap_in_a, label_in_a = tap_a(), shared_label()
+with b:
+    tap_in_b, label_in_b = tap_b(), shared_label()
+def rules(context, widget):
+    return len(context['Builder'].match(widget))
+assert rules(a, tap_in_a) == rules(b, tap_in_b), (rules(a, tap_in_a), rules(b, tap_in_b))
+assert rules(process, tap_in_a) == rules(a, tap_in_a) - 1
+assert rules(a, label_in_a) == rules(b, label_in_b) == rules(process, label_in_a)
+
+first.tick(3)
+second.tick(3)
+assert first.seen['presents'] >= 1 and second.seen['presents'] >= 1
+# Each tick made its own window current.
+assert current[-1] is second
+
+# A click goes to the app of the window it is pushed into.
+first.click(200, 150)
+first.tick(2)
+second.click(100, 50)
+second.tick(2)
+assert shared.presses == [(400, 300), (200, 100)], shared.presses
+
+# What is scheduled outside the apps runs with their ticks.
+ran = []
+Clock.schedule_once(lambda dt: ran.append(dt), 0)
+first.tick(2)
+assert ran, ran
+
+# Closing one app leaves the other running.
+close_app(second.address)
+second.close()
+assert shared.stops == [(200, 100)], shared.stops
+assert second.seen['closes'] >= 1, second.seen
+first.click(200, 150)
+first.tick(2)
+assert shared.presses[-1] == (400, 300), shared.presses
+assert a['RunningApp'].app is not None
+second.tick(2)   # closed: nothing happens
+
+close_app(first.address)
+first.close()
+assert shared.stops == [(200, 100), (400, 300)], shared.stops
+print('OK')
+'''
+
+
+GL_TEST = KIVY_ENV.replace("'mock'", "'nui'") + r'''
 from kivy.graphics.cgl import cgl_init
 cgl_init()
 
@@ -184,13 +355,20 @@ GL_TABLE = ctypes.cast(table, ctypes.c_void_p)
 '''
 
 
+APP_MODULES = {'shared': SHARED, 'tapwidgets': TAPWIDGETS, 'tapper': TAPPER}
+
+
 def run(name, body, gl_table='GL_TABLE = None'):
     prelude = 'import ctypes, os, sys\n' + \
         'ROOT, KIVY, LIB = {!r}, {!r}, {!r}\n'.format(ROOT, KIVY, LIB)
     source = prelude + gl_table + '\n' + HOST + body
-    # A real file, not `-c`: App.run() looks up the App class's source file
-    # for its .kv.
+    # Real files, not `-c`: App.run() looks up the App class's source file
+    # for its .kv, and run_app runs an app's module by name; the script's
+    # folder is on sys.path.
     with tempfile.TemporaryDirectory() as tmp:
+        for module, module_source in APP_MODULES.items():
+            with open(os.path.join(tmp, module + '.py'), 'w') as f:
+                f.write(module_source)
         script = os.path.join(tmp, 'nui_child.py')
         with open(script, 'w') as f:
             f.write(source)
@@ -206,7 +384,8 @@ def run(name, body, gl_table='GL_TABLE = None'):
 
 if __name__ == '__main__':
     results = [
-        run('window: app runs from host ticks, click, quit', WINDOW_TEST),
+        run('window: an app runs from its window\'s ticks, click, quit', WINDOW_TEST),
+        run('windows: two apps of one module side by side, each its own', TWO_APPS_TEST),
         run('cgl_nui: Kivy GL calls reach the host table', GL_TEST, GL_TABLE),
     ]
     sys.exit(0 if all(results) else 1)

@@ -15,9 +15,11 @@ extension KivyNUILibrary {
     static func linkedIntoTheApp() -> KivyNUILibrary? {
         KivyNUILibrary(
             setHost: kivy_nui_set_host,
+            isHosted: kivy_nui_is_hosted,
+            openWindow: kivy_nui_open_window,
+            closeWindow: kivy_nui_close_window,
             pushEvent: kivy_nui_push_event,
-            tick: kivy_nui_tick,
-            isHosted: kivy_nui_is_hosted
+            tick: kivy_nui_tick
         )
     }
 

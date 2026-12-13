@@ -20,8 +20,9 @@ import NucleantSkia
 
 public final class KivyGL: @unchecked Sendable {
 
-    /// The context the table's functions act on. Kivy is a singleton: one
-    /// window, one GL context.
+    /// The context the table's functions act on: the one context every
+    /// Kivy app in the process draws in, each window into its own
+    /// framebuffer 0 (`KivyGLSurface`).
     nonisolated(unsafe) public static var current: KivyGL?
 
     public let device: KivyGLDevice
@@ -79,19 +80,34 @@ public final class KivyGL: @unchecked Sendable {
 
     // MARK: Framebuffer 0
 
-    /// What Kivy draws into when framebuffer 0 is bound.
-    var defaultColor: GLImage?
-    var defaultDepthStencil: GLImage?
-    var defaultVkFramebuffer: VkFramebuffer?
+    /// The current window's framebuffer 0: every window's app draws in this
+    /// one context, each into its own surface (`makeCurrent`).
+    public private(set) var surface: KivyGLSurface
+    /// Every surface of the context, the current one among them.
+    private var surfaces: [KivyGLSurface]
 
-    /// Where `present` copies framebuffer 0: the image a `KivyAppView`'s
-    /// frames are written from (`KivyFrames`).
-    var presentTarget: (image: VkImage, width: Int, height: Int, layout: VkImageLayout)?
-    /// Where `present` then copies `presentTarget` as it is, in the same
-    /// submission: an image the blit can't flip into, such as a linear one
-    /// over an IOSurface (KivyFrames+Apple.swift). Its size and format are
-    /// the target's.
-    var presentCopyTarget: VkImage?
+    /// What Kivy draws into when framebuffer 0 is bound.
+    var defaultColor: GLImage? {
+        get { surface.color }
+        set { surface.color = newValue }
+    }
+    var defaultDepthStencil: GLImage? {
+        get { surface.depthStencil }
+        set { surface.depthStencil = newValue }
+    }
+    var defaultVkFramebuffer: VkFramebuffer? {
+        get { surface.vkFramebuffer }
+        set { surface.vkFramebuffer = newValue }
+    }
+    /// Where `present` copies framebuffer 0 (`KivyGLSurface.presentTarget`).
+    var presentTarget: (image: VkImage, width: Int, height: Int, layout: VkImageLayout)? {
+        get { surface.presentTarget }
+        set { surface.presentTarget = newValue }
+    }
+    var presentCopyTarget: VkImage? {
+        get { surface.presentCopyTarget }
+        set { surface.presentCopyTarget = newValue }
+    }
 
     // MARK: Recording (GLFrame.swift)
 
@@ -108,10 +124,19 @@ public final class KivyGL: @unchecked Sendable {
     static let maxVertexAttributes = 16
     static let maxTextureSize = 8192
 
-    /// A context with framebuffer 0 `width` x `height` pixels.
-    public init(device: KivyGLDevice, width: Int, height: Int) throws {
+    /// A context with no framebuffer 0 yet: each window gets its own
+    /// (`makeSurface`), made current while its app draws.
+    public init(device: KivyGLDevice) throws {
         self.device = device
         self.frame = try GLFrame(device: device)
+        let surface = KivyGLSurface()
+        self.surface = surface
+        self.surfaces = [surface]
+    }
+
+    /// A context with framebuffer 0 `width` x `height` pixels.
+    public convenience init(device: KivyGLDevice, width: Int, height: Int) throws {
+        try self.init(device: device)
         try resizeDefaultFramebuffer(width: width, height: height)
         viewport = (0, 0, GLsizei(width), GLsizei(height))
         scissorBox = viewport
@@ -128,32 +153,83 @@ public final class KivyGL: @unchecked Sendable {
         for pipeline in pipelines.values { vkDestroyPipeline(device.device, pipeline, nil) }
         for sampler in samplers.values { vkDestroySampler(device.device, sampler, nil) }
         blankImage?.destroy()
-        if let defaultVkFramebuffer { vkDestroyFramebuffer(device.device, defaultVkFramebuffer, nil) }
-        defaultColor?.destroy()
-        defaultDepthStencil?.destroy()
+        for surface in surfaces {
+            if let vk = surface.vkFramebuffer { vkDestroyFramebuffer(device.device, vk, nil) }
+            surface.color?.destroy()
+            surface.depthStencil?.destroy()
+        }
         frame.destroy()
     }
 
     /// Framebuffer 0 at a new size — the window's, in pixels. Its contents
     /// are lost, as a GL window's are on a resize.
     public func resizeDefaultFramebuffer(width: Int, height: Int) throws {
+        try resize(surface, width: width, height: height)
+    }
+
+    // MARK: - Surfaces
+
+    /// A window's framebuffer 0, `width` x `height` pixels, viewport and
+    /// scissor box over all of it. Not current until `makeCurrent`.
+    public func makeSurface(width: Int, height: Int) throws -> KivyGLSurface {
+        let surface = KivyGLSurface()
+        surface.viewport = (0, 0, GLsizei(max(1, width)), GLsizei(max(1, height)))
+        surface.scissorBox = surface.viewport
+        try resize(surface, width: width, height: height)
+        surfaces.append(surface)
+        return surface
+    }
+
+    /// Framebuffer 0 is `surface` from now on: the window whose app draws
+    /// next. The viewport and scissor box are the window's own too, as
+    /// Kivy set them for it (Kivy sets them when its window resizes, not
+    /// every frame).
+    public func makeCurrent(_ surface: KivyGLSurface) {
+        guard surface !== self.surface else { return }
+        frame.endPass()
+        self.surface.viewport = viewport
+        self.surface.scissorBox = scissorBox
+        self.surface = surface
+        viewport = surface.viewport
+        scissorBox = surface.scissorBox
+    }
+
+    /// `surface`'s images go, once the GPU is done with them. Current, it
+    /// stays current with nothing to draw into until another is made
+    /// current.
+    public func destroySurface(_ surface: KivyGLSurface) {
+        if surface === self.surface { frame.endPass() }
+        retireImages(of: surface)
+        surface.presentTarget = nil
+        surface.presentCopyTarget = nil
+        surfaces.removeAll { $0 === surface }
+    }
+
+    /// `surface`'s framebuffer 0 at a new size. Its contents are lost.
+    public func resize(_ surface: KivyGLSurface, width: Int, height: Int) throws {
         let width = max(1, width)
         let height = max(1, height)
-        if let defaultColor, defaultColor.width == width, defaultColor.height == height { return }
-        frame.endPass()
-        if let color = defaultColor { frame.retire { color.destroy() } }
-        if let depthStencil = defaultDepthStencil { frame.retire { depthStencil.destroy() } }
-        if let vk = defaultVkFramebuffer {
-            let device = device.device
-            frame.retire { vkDestroyFramebuffer(device, vk, nil) }
-        }
-        defaultVkFramebuffer = nil
-        defaultColor = try GLImage(
+        if let color = surface.color, color.width == width, color.height == height { return }
+        if surface === self.surface { frame.endPass() }
+        retireImages(of: surface)
+        surface.color = try GLImage(
             device: device, width: width, height: height, format: Self.colorFormat,
             usage: Self.colorUsage,
             aspect: VkImageAspectFlags(VK_IMAGE_ASPECT_COLOR_BIT.rawValue)
         )
-        defaultDepthStencil = try makeDepthStencilImage(width: width, height: height)
+        surface.depthStencil = try makeDepthStencilImage(width: width, height: height)
+    }
+
+    private func retireImages(of surface: KivyGLSurface) {
+        if let color = surface.color { frame.retire { color.destroy() } }
+        if let depthStencil = surface.depthStencil { frame.retire { depthStencil.destroy() } }
+        if let vk = surface.vkFramebuffer {
+            let device = device.device
+            frame.retire { vkDestroyFramebuffer(device, vk, nil) }
+        }
+        surface.color = nil
+        surface.depthStencil = nil
+        surface.vkFramebuffer = nil
     }
 
     /// Every color image: sampled, rendered to, copied both ways.

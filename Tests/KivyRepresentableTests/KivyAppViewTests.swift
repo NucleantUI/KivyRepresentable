@@ -19,13 +19,22 @@ struct DemoKivyViewApp: KivyApp {
     }
 }
 
+struct TwoKivyAppsApp: KivyApp {
+    var site_packages: String { "/app/site_packages" }
+
+    var body: some Scene {
+        WindowGroup("Two Kivy apps") {
+            HStack {
+                KivyAppView(module: "playground")
+                KivyAppView(module: "playground")
+            }
+        }
+    }
+}
+
 @MainActor
 @Suite(.serialized)
 struct KivyAppViewTests {
-
-    init() {
-        KivyAppSession.current = nil
-    }
 
     @Test func aKivyAppViewGoesInAnOrdinaryWindowGroup() {
         let windows: [HostingWindow<DemoKivyViewApp.RenderNode>] = DemoKivyViewApp().body._makeWindows()
@@ -33,12 +42,18 @@ struct KivyAppViewTests {
         #expect(DemoKivyViewApp.RenderNode.self == NucleantRenderNode.self)
     }
 
-    @Test func everyViewShowsTheOneKivyRunning() {
-        let first = KivyAppSession.running(module: "playground")
-        let again = KivyAppSession.running(module: "playground")
-        let other = KivyAppSession.running(module: "showcase")
-        #expect(first === again && first === other)
-        #expect(first.module == "playground")
+    @Test func severalKivyAppViewsGoInOneWindow() {
+        let windows: [HostingWindow<TwoKivyAppsApp.RenderNode>] = TwoKivyAppsApp().body._makeWindows()
+        #expect(windows.count == 1)
+    }
+
+    @Test func everyViewRunsAnAppOfItsOwn() {
+        let first = KivyAppSession(module: "playground")
+        let again = KivyAppSession(module: "playground")
+        #expect(first !== again)
+        #expect(first.module == "playground" && again.module == "playground")
+        // No window until each starts its own.
+        #expect(first.window == nil && again.window == nil)
     }
 
     @Test func noTextureNoClock() {

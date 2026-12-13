@@ -613,7 +613,7 @@ struct KivyGLTests {
 
     static let roboto = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        .appendingPathComponent("kivy2x/kivy/data/fonts/Roboto-Regular.ttf").path
+        .appendingPathComponent("src/kivy/data/fonts/Roboto-Regular.ttf").path
 
     /// 2x2 RGBA: red, green / blue, white at half alpha.
     static let png: [UInt8] = [
@@ -784,5 +784,67 @@ struct KivyGLTests {
         // The document's top is the texture's row 0: the bottom here.
         #expect(kivy.pixel(pixels, x: 32, y: 10) == red)
         #expect(kivy.pixel(pixels, x: 32, y: 54) == blue)
+    }
+
+    // MARK: - Surfaces: one context, a framebuffer 0 per window
+
+    @Test func eachSurfaceKeepsItsOwnFramebufferZero() throws {
+        let gl = try KivyGL(device: KivyGLTests.device())
+        KivyGL.current = gl
+        let t = KivyGL.table.pointee
+        let small = try gl.makeSurface(width: 16, height: 8)
+        let large = try gl.makeSurface(width: 32, height: 24)
+
+        func read(_ width: Int, _ height: Int) -> [SIMD4<UInt8>] {
+            var pixels = [UInt8](repeating: 0, count: width * height * 4)
+            t.glReadPixels!(0, 0, GLsizei(width), GLsizei(height), GL.rgba, GL.unsignedByte, &pixels)
+            return stride(from: 0, to: pixels.count, by: 4).map {
+                SIMD4(pixels[$0], pixels[$0 + 1], pixels[$0 + 2], pixels[$0 + 3])
+            }
+        }
+        func clear(_ color: SIMD4<Float>) {
+            t.glClearColor!(color.x, color.y, color.z, color.w)
+            t.glClear!(GL.colorBufferBit)
+        }
+
+        gl.makeCurrent(small)
+        clear(SIMD4(1, 0, 0, 1))
+        gl.makeCurrent(large)
+        clear(SIMD4(0, 0, 1, 1))
+
+        gl.makeCurrent(small)
+        #expect(read(16, 8).allSatisfy { $0 == red })
+        gl.makeCurrent(large)
+        #expect(read(32, 24).allSatisfy { $0 == blue })
+        #expect(t.glGetError!() == GL.noError)
+        gl.destroySurface(small)
+        gl.destroySurface(large)
+    }
+
+    @Test func eachSurfaceKeepsTheViewportItsAppSet() throws {
+        let gl = try KivyGL(device: KivyGLTests.device())
+        KivyGL.current = gl
+        let t = KivyGL.table.pointee
+        let first = try gl.makeSurface(width: 64, height: 64)
+        let second = try gl.makeSurface(width: 20, height: 10)
+
+        func viewport() -> [GLint] {
+            var values = [GLint](repeating: 0, count: 4)
+            t.glGetIntegerv!(GL.viewport, &values)
+            return values
+        }
+
+        gl.makeCurrent(first)
+        t.glViewport!(0, 0, 48, 32)
+        gl.makeCurrent(second)
+        // A new surface's viewport is all of it, as a new GL window's is.
+        #expect(viewport() == [0, 0, 20, 10])
+        t.glViewport!(2, 2, 10, 5)
+        gl.makeCurrent(first)
+        #expect(viewport() == [0, 0, 48, 32])
+        gl.makeCurrent(second)
+        #expect(viewport() == [2, 2, 10, 5])
+        gl.destroySurface(first)
+        gl.destroySurface(second)
     }
 }

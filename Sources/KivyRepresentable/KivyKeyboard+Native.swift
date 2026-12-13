@@ -9,7 +9,7 @@
 
 #if !os(WASI)
 extension KivyKeyboard {
-    func connectSystemKeyboard(_ host: KivyHost) {}
+    func connectSystemKeyboard(_ window: KivyHostWindow) {}
 
     func readSystemKeyboard() {}
 }

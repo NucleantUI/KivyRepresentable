@@ -28,7 +28,7 @@ from kivy.utils import platform
 from kivy.clock import Clock
 from kivy.event import EventDispatcher
 from kivy.lang import Builder
-from kivy.context import register_context
+from kivy.context import register_context, register_shared_context
 
 # private vars
 EventLoop = None
@@ -476,8 +476,9 @@ class EventLoopBase(EventDispatcher):
         pass
 
 
-#: EventLoop instance
-EventLoop = EventLoopBase()
+#: EventLoop instance: the current app's (kivy.context). A host that runs
+#: several apps side by side (window_nui `run_app`) gives each its own.
+EventLoop: EventLoopBase = register_shared_context('EventLoop', EventLoopBase())
 
 
 def _runTouchApp_prepare(widget=None):

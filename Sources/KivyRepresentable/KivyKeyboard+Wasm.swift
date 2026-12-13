@@ -14,9 +14,9 @@ import CKivyNUI
 
 extension KivyKeyboard {
     /// Kivy's keyboard requests go to the page's field.
-    func connectSystemKeyboard(_ host: KivyHost) {
-        host.onShowKeyboard = { kivy_keyboard_show() }
-        host.onHideKeyboard = { kivy_keyboard_hide() }
+    func connectSystemKeyboard(_ window: KivyHostWindow) {
+        window.onShowKeyboard = { kivy_keyboard_show() }
+        window.onHideKeyboard = { kivy_keyboard_hide() }
     }
 
     /// What was typed into the field since the last frame, as Kivy's events.

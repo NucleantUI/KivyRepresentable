@@ -122,6 +122,28 @@ public final class KivyLauncher {
         try run("import \(module)", what: "import \(module)")
     }
 
+    /// Runs `module` as `__main__` in the Kivy window at `window` (a
+    /// `KivyHostWindow.address`): an app of its own — its own `Window`,
+    /// clock, event loop, kv rules and `App` — beside any others running
+    /// in this Python (window_nui.py `run_app`).
+    public func runApp(_ module: String, window: UInt) throws {
+        let name = literal(module)
+        try run(
+            "import sys; sys.argv = [\(name)]; from kivy.core.window.window_nui import run_app; run_app(\(window), \(name))",
+            what: "running \(module)"
+        )
+    }
+
+    /// Stops the app running in the Kivy window at `window` and closes the
+    /// window on Kivy's side (window_nui.py `close_app`). Nothing when no
+    /// app runs there.
+    public func closeApp(window: UInt) throws {
+        try run(
+            "import sys\nif 'kivy.core.window.window_nui' in sys.modules: sys.modules['kivy.core.window.window_nui'].close_app(\(window))",
+            what: "closing the app in window \(window)"
+        )
+    }
+
     /// Runs `module` as `__main__` (`python -m <module>`).
     public func runModule(_ module: String) throws {
         let name = literal(module)
