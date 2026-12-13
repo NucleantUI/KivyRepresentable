@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "The Kivy app KivyRepresentable's web playground runs from its editors"
 requires-python = ">=3.13"
 dependencies = [
-    # Built with the nui backends (src, USE_NUI=1): the playground's
+    # Built with the nui backends (kivy2x, USE_NUI=1): the playground's
     # wheelhouse (../../playground/wheelhouse).
     "kivy==2.3.1",
     "carbonkivy",

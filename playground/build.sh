@@ -3,7 +3,7 @@
 # its dependencies (the nui Kivy wheel from ./wheelhouse) into the Swift app's
 # site_packages resource, then the app. Run it: swift/.build/debug/PlaygroundApp#
 #   ./build.sh            the app, with the Kivy wheel already in ./wheelhouse
-#   ./build.sh kivy       rebuild the Kivy wheel (src: kivy with the nui backends) first
+#   ./build.sh kivy       rebuild the Kivy wheel (kivy2x, nui backends) first
 #
 # In the browser — Python is Pyodide's (the CPython package), Kivy the wheel
 # cibuildwheel's pyodide platform builds; the page is served on
@@ -21,7 +21,7 @@ if [ "$1" = "wasm" ]; then
     if [ "$2" = "kivy" ]; then
         CIBW_PLATFORM=pyodide CIBW_BUILD='cp313-*' \
         CIBW_ENVIRONMENT='USE_NUI=1 USE_SDL2=0 USE_SDL3=0 USE_GSTREAMER=0 USE_PANGOFT2=0 KIVY_CROSS_PLATFORM=emscripten' \
-            uvx --from cibuildwheel==4.3.1 cibuildwheel ../src --output-dir wheelhouse
+            uvx --from cibuildwheel==4.3.1 cibuildwheel ../kivy2x --output-dir wheelhouse
     fi
     rm -rf swift/Sources/PlaygroundApp/wasm/site_packages
     uv pip install --python 3.13 --python-platform wasm32-pyodide2025 --find-links wheelhouse \
@@ -34,7 +34,7 @@ fi
 (cd .. && swift build --product CKivyNUI)
 
 if [ "$1" = "kivy" ]; then
-    (cd ../src && USE_NUI=1 USE_SDL2=0 USE_GSTREAMER=0 USE_PANGOFT2=0 \
+    (cd ../kivy2x && USE_NUI=1 USE_SDL2=0 USE_GSTREAMER=0 USE_PANGOFT2=0 \
         uv build --wheel --python 3.13 --out-dir ../playground/wheelhouse)
 fi
 

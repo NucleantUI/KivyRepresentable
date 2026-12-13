@@ -106,7 +106,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: playground/wheelhouse
-          key: kivy-pyodide-${{ hashFiles('src/kivy/**', 'src/setup.py', 'dependencies/CKivyNUI/include/**') }}
+          key: kivy-pyodide-${{ hashFiles('kivy2x/kivy/**', 'kivy2x/setup.py', 'dependencies/CKivyNUI/include/**') }}
 
       # As `playground/build.sh wasm kivy` builds it.
       - name: Build Kivy's Pyodide wheel
@@ -115,7 +115,7 @@ jobs:
           CIBW_PLATFORM: pyodide
           CIBW_BUILD: cp313-*
           CIBW_ENVIRONMENT: USE_NUI=1 USE_SDL2=0 USE_SDL3=0 USE_GSTREAMER=0 USE_PANGOFT2=0 KIVY_CROSS_PLATFORM=emscripten
-        run: uvx --from cibuildwheel==4.3.1 cibuildwheel src --output-dir playground/wheelhouse
+        run: uvx --from cibuildwheel==4.3.1 cibuildwheel kivy2x --output-dir playground/wheelhouse
 
       - name: Build the site
         env:
