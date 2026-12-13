@@ -25,9 +25,11 @@ extension KivyNUILibrary {
         }
         return KivyNUILibrary(
             setHost: try symbol("kivy_nui_set_host", as: (@convention(c) (UnsafePointer<KivyNUIHost>?) -> Void).self),
-            pushEvent: try symbol("kivy_nui_push_event", as: (@convention(c) (UnsafePointer<KivyNUIEvent>?) -> Void).self),
-            tick: try symbol("kivy_nui_tick", as: (@convention(c) (Double) -> Void).self),
-            isHosted: try symbol("kivy_nui_is_hosted", as: (@convention(c) () -> Bool).self)
+            isHosted: try symbol("kivy_nui_is_hosted", as: (@convention(c) () -> Bool).self),
+            openWindow: try symbol("kivy_nui_open_window", as: (@convention(c) (UnsafePointer<KivyNUIWindowHost>?) -> OpaquePointer?).self),
+            closeWindow: try symbol("kivy_nui_close_window", as: (@convention(c) (OpaquePointer?) -> Void).self),
+            pushEvent: try symbol("kivy_nui_push_event", as: (@convention(c) (OpaquePointer?, UnsafePointer<KivyNUIEvent>?) -> Void).self),
+            tick: try symbol("kivy_nui_tick", as: (@convention(c) (OpaquePointer?, Double) -> Void).self)
         )
     }
 }

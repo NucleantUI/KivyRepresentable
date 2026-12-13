@@ -43,7 +43,7 @@ extension KivyApp {
         runtime.run()
     }
     
-    public var pySwiftImports: [PySwiftModuleImports] { [] }
+    public var pySwiftImports: [PySwiftModuleImport] { [] }
 }
 
 struct KivyLauncherKey: EnvironmentKey {

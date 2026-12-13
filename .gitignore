@@ -46,3 +46,7 @@ src/kivy/graphics/cgl.h
 src/kivy/include/config.h
 src/kivy/include/config.pxi
 src/kivy/setupconfig.py
+
+# Built by setup.py in src (the Kivy project: src/kivy).
+src/build/
+src/*.egg-info/

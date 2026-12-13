@@ -8,7 +8,7 @@ chosen once per process. Every test also saves its last frame as a PNG
 (`KIVY_NUI_SHOTS`, default the system temp dir).
 
 Needs `swift build --product CKivyNUI`, `swift build --product
-KivyNUIHeadless`, and kivy2x built with USE_NUI=1, run with that build's
+KivyNUIHeadless`, and Kivy (src) built with USE_NUI=1, run with that build's
 Python (Pillow for the text provider; see kivy-notes.md). From the package
 root:
 
@@ -22,8 +22,8 @@ import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 # KIVY_NUI_INSTALLED=1: test the Kivy installed in this Python (the wheel)
-# instead of the kivy2x checkout.
-KIVY = None if os.environ.get('KIVY_NUI_INSTALLED') else os.path.join(ROOT, 'kivy2x')
+# instead of the src checkout.
+KIVY = None if os.environ.get('KIVY_NUI_INSTALLED') else os.path.join(ROOT, 'src')
 LIB = os.path.join(ROOT, '.build', 'debug', 'libCKivyNUI.dylib')
 HEADLESS = os.path.join(ROOT, '.build', 'debug', 'libKivyNUIHeadless.dylib')
 SHOTS = os.environ.get('KIVY_NUI_SHOTS', tempfile.gettempdir())
@@ -35,13 +35,20 @@ import ctypes, os, sys
 if KIVY:
     sys.path.insert(0, KIVY)
 nui = ctypes.CDLL(LIB, mode=ctypes.RTLD_GLOBAL)
-nui.kivy_nui_tick.argtypes = [ctypes.c_double]
+nui.kivy_nui_tick.argtypes = [ctypes.c_void_p, ctypes.c_double]
 headless = ctypes.CDLL(HEADLESS)
 headless.kivy_nui_headless_start.argtypes = [ctypes.c_char_p, ctypes.c_int32, ctypes.c_int32, ctypes.c_float]
 headless.kivy_nui_headless_start.restype = ctypes.c_bool
+headless.kivy_nui_headless_window.restype = ctypes.c_void_p
+headless.kivy_nui_headless_open_window.argtypes = [ctypes.c_int32, ctypes.c_int32, ctypes.c_float]
+headless.kivy_nui_headless_open_window.restype = ctypes.c_void_p
 headless.kivy_nui_headless_read.argtypes = [ctypes.c_void_p]
 headless.kivy_nui_headless_read.restype = ctypes.c_bool
+headless.kivy_nui_headless_read_window.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+headless.kivy_nui_headless_read_window.restype = ctypes.c_bool
 assert headless.kivy_nui_headless_start(LIB.encode(), WIDTH, HEIGHT, 1.0)
+WINDOW = headless.kivy_nui_headless_window()
+assert WINDOW
 
 os.environ['KIVY_WINDOW'] = 'nui'
 os.environ['KIVY_GL_BACKEND'] = 'nui'
@@ -49,9 +56,16 @@ os.environ['KIVY_NO_ARGS'] = '1'
 os.environ['KIVY_NO_CONFIG'] = '1'
 os.environ['KIVY_NO_FILELOG'] = '1'
 
-def tick(n=1):
+# The test's app runs in the host's window, in an app context of its own
+# (window_nui AppContext), current for the rest of the script as it is for
+# an app's module in run_app.
+from kivy.core.window.window_nui import AppContext
+APP = AppContext(WINDOW)
+APP.push()
+
+def tick(n=1, window=None):
     for _ in range(n):
-        nui.kivy_nui_tick(1 / 60.)
+        nui.kivy_nui_tick(window or WINDOW, 1 / 60.)
 
 def frame():
     """(width, height, rgba bytes), bottom row first, as glReadPixels."""
@@ -630,7 +644,7 @@ from kivy.graphics import (
 from kivy.graphics.opengl import glDisable, glEnable, GL_DEPTH_TEST
 from kivy.graphics.transformation import Matrix
 
-sys.path.insert(0, os.path.join(KIVY or os.path.join(ROOT, 'kivy2x'), 'examples', '3Drendering'))
+sys.path.insert(0, os.path.join(ROOT, 'kivy2x', 'examples', '3Drendering'))
 from objloader import ObjFile
 EXAMPLE = os.path.dirname(sys.modules['objloader'].__file__)
 
@@ -1182,6 +1196,74 @@ print('OK')
 """
 
 
+TWO_WINDOWS_TEST = r"""
+from kivy.app import App
+from kivy.uix.widget import Widget
+from kivy.graphics import Color, Rectangle
+from kivy.core.window import Window
+
+class Box(App):
+    def __init__(self, rgb, **kwargs):
+        super().__init__(**kwargs)
+        self.rgb = rgb
+    def build(self):
+        root = Widget()
+        with root.canvas:
+            Color(*self.rgb)
+            Rectangle(pos=(10, 10), size=(40, 30))
+        return root
+
+# The first app, in the script's window (APP).
+Window.clearcolor = (0, 0, 0, 1)
+Box((1, 0, 0)).run()
+
+# A second window of another size, another app in it: the one GL context,
+# a framebuffer 0 and a viewport of its own.
+W2, H2 = 160, 120
+second = headless.kivy_nui_headless_open_window(W2, H2, 1.0)
+assert second
+other = AppContext(second)
+with other:
+    Window.clearcolor = (0, 0, 1, 1)
+    Box((0, 1, 0)).run()
+assert APP['Window'] is not other['Window']
+
+# Ticks in turn, as two views' clocks run.
+for _ in range(4):
+    tick()
+    tick(window=second)
+
+def read(window, width, height):
+    pixels = (ctypes.c_uint8 * (width * height * 4))()
+    assert headless.kivy_nui_headless_read_window(window, pixels)
+    return bytes(pixels)
+
+def at(data, width, x, y):
+    i = (y * width + x) * 4
+    return tuple(data[i:i + 4])
+
+first_data = frame()
+second_data = read(second, W2, H2)
+save(first_data, 'nui_two_windows_first')
+# Each app's rectangle at its own pixels, in its own window: neither
+# window's viewport or picture leaks into the other's.
+assert near(at(first_data, WIDTH, 45, 35), (255, 0, 0, 255)), at(first_data, WIDTH, 45, 35)
+assert near(at(first_data, WIDTH, 55, 45), (0, 0, 0, 255)), at(first_data, WIDTH, 55, 45)
+assert near(at(first_data, WIDTH, 300, 200), (0, 0, 0, 255)), at(first_data, WIDTH, 300, 200)
+assert near(at(second_data, W2, 45, 35), (0, 255, 0, 255)), at(second_data, W2, 45, 35)
+assert near(at(second_data, W2, 55, 45), (0, 0, 255, 255)), at(second_data, W2, 55, 45)
+assert near(at(second_data, W2, 150, 110), (0, 0, 255, 255)), at(second_data, W2, 150, 110)
+
+# The second app goes; the first draws on.
+from kivy.core.window.window_nui import close_app
+close_app(second)
+tick(3)
+first_data = frame()
+assert near(at(first_data, WIDTH, 45, 35), (255, 0, 0, 255)), at(first_data, WIDTH, 45, 35)
+print('OK')
+"""
+
+
 def run(name, body, env=None):
     prelude = 'import ctypes, os, sys\n' + \
         'ROOT, KIVY, LIB, HEADLESS, SHOTS = {!r}, {!r}, {!r}, {!r}, {!r}\n'.format(
@@ -1228,6 +1310,7 @@ if __name__ == '__main__':
         ('scissor, texture filters, wrap, blits, mipmaps', SCISSOR_TEXTURE_TEST, None),
         ('3d: depth test, custom vertex format', DEPTH_3D_TEST, {'DEPTH_MODE': 'quads'}),
         ('3d: Kivy\'s monkey example, normal matrix', DEPTH_3D_TEST, {'DEPTH_MODE': 'monkey'}),
+        ('windows: two apps, each in its own window, one GL context', TWO_WINDOWS_TEST, None),
     ]
     # Arguments pick tests by a word of their name.
     picked = [t for t in tests if not sys.argv[1:] or any(a in t[0] for a in sys.argv[1:])]

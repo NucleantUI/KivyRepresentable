@@ -1,6 +1,6 @@
 """Generates include/kivy_nui_gl.h from Kivy's own GL declarations.
 
-    python3 generate_kivy_nui_gl.py ../../kivy2x > include/kivy_nui_gl.h
+    python3 generate_kivy_nui_gl.py ../../src > include/kivy_nui_gl.h
 
 The function table is `GLES2_Context` in kivy/graphics/cgl.pxd, member for
 member; the constants are the `int GL_*` names cgl.pxd declares, with values

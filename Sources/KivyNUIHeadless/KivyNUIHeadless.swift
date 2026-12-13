@@ -4,7 +4,9 @@
 //
 //  A `KivyHost` on a device of its own, with no window, for a process
 //  where Python is already running (tests): load this library, start the
-//  host, then import Kivy. Frames are read back instead of shown.
+//  host, then import Kivy and run apps in its windows (window_nui.py
+//  `run_app`, or `WindowNUI(window=...)`). Frames are read back instead of
+//  shown.
 //
 
 import CKivyNUI
@@ -12,35 +14,66 @@ import KivyRepresentable
 import NucleantSkia
 
 nonisolated(unsafe) private var host: KivyHost?
+/// Every window opened, the first one `kivy_nui_headless_start`'s.
+nonisolated(unsafe) private var windows: [KivyHostWindow] = []
+
+private func metrics(_ width: Int32, _ height: Int32, _ density: Float) -> KivyNUIWindowMetrics {
+    KivyNUIWindowMetrics(
+        width: width, height: height,
+        pixel_width: Int32((Float(width) * density).rounded()),
+        pixel_height: Int32((Float(height) * density).rounded()),
+        density: density, dpi: 96 * density
+    )
+}
+
+private func window(at address: UnsafeMutableRawPointer?) -> KivyHostWindow? {
+    windows.first { $0.address == UInt(bitPattern: address) }
+}
 
 /// Registers a headless host with the shared library at `library_path`
-/// (the libCKivyNUI Kivy's extensions link). The window is `width` x
-/// `height` points at `density` pixels per point.
+/// (the libCKivyNUI Kivy's extensions link) and opens its first window,
+/// `width` x `height` points at `density` pixels per point.
 @_cdecl("kivy_nui_headless_start")
 public func kivy_nui_headless_start(_ libraryPath: UnsafePointer<CChar>?, _ width: Int32, _ height: Int32, _ density: Float) -> Bool {
     do {
         let library = try KivyNUILibrary.load(path: libraryPath.map { String(cString: $0) })
-        let metrics = KivyNUIWindowMetrics(
-            width: width, height: height,
-            pixel_width: Int32((Float(width) * density).rounded()),
-            pixel_height: Int32((Float(height) * density).rounded()),
-            density: density, dpi: 96 * density
-        )
-        let started = KivyHost(library: library, device: try KivyGLDevice.headless(), metrics: metrics)
+        let started = KivyHost(library: library, device: try KivyGLDevice.headless())
         started.register()
         host = started
-        return true
+        return kivy_nui_headless_open_window(width, height, density) != nil
     } catch {
         print("kivy_nui_headless_start: \(error)")
         return false
     }
 }
 
-/// Framebuffer 0 into `out` (pixel_width * pixel_height * 4 bytes, RGBA,
-/// bottom row first). False before Kivy has a GL context.
+/// Another window, `width` x `height` points at `density` pixels per
+/// point: its address, for Kivy. Nil before `kivy_nui_headless_start`.
+@_cdecl("kivy_nui_headless_open_window")
+public func kivy_nui_headless_open_window(_ width: Int32, _ height: Int32, _ density: Float) -> UnsafeMutableRawPointer? {
+    guard let opened = host?.openWindow(metrics: metrics(width, height, density)) else { return nil }
+    windows.append(opened)
+    return UnsafeMutableRawPointer(bitPattern: opened.address)
+}
+
+/// The first window's address, for Kivy.
+@_cdecl("kivy_nui_headless_window")
+public func kivy_nui_headless_window() -> UnsafeMutableRawPointer? {
+    windows.first.flatMap { UnsafeMutableRawPointer(bitPattern: $0.address) }
+}
+
+/// The first window's framebuffer 0 into `out` (pixel_width * pixel_height
+/// * 4 bytes, RGBA, bottom row first). False before Kivy has its GL context.
 @_cdecl("kivy_nui_headless_read")
 public func kivy_nui_headless_read(_ out: UnsafeMutablePointer<UInt8>?) -> Bool {
-    guard let out, let pixels = host?.readFramebuffer() else { return false }
+    kivy_nui_headless_read_window(kivy_nui_headless_window(), out)
+}
+
+/// The framebuffer 0 of the window at `address` into `out`, as
+/// `kivy_nui_headless_read`.
+@_cdecl("kivy_nui_headless_read_window")
+public func kivy_nui_headless_read_window(_ address: UnsafeMutableRawPointer?, _ out: UnsafeMutablePointer<UInt8>?) -> Bool {
+    guard let out, let pixels = window(at: address)?.readFramebuffer() else { return false }
     out.update(from: pixels, count: pixels.count)
     return true
 }
@@ -71,6 +104,8 @@ public func kivy_nui_headless_skia_pattern(_ texture: UInt32, _ width: Int32, _ 
 
 @_cdecl("kivy_nui_headless_stop")
 public func kivy_nui_headless_stop() {
+    for window in windows { window.close() }
+    windows = []
     host?.unregister()
     host = nil
 }

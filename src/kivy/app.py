@@ -425,6 +425,21 @@ from kivy.utils import platform
 from kivy.uix.widget import Widget
 from kivy.properties import ObjectProperty, StringProperty
 from kivy.setupconfig import USE_SDL2
+from kivy.context import register_shared_context
+
+
+class _RunningApp(object):
+    '''Which app runs, as :meth:`App.get_running_app` answers: one per app
+    context (kivy.context), so each of the apps a host runs side by side
+    (window_nui `run_app`) has its own.'''
+
+    __slots__ = ('app', )
+
+    def __init__(self):
+        self.app = None
+
+
+_running = register_shared_context('RunningApp', _RunningApp())
 
 
 class App(EventDispatcher):
@@ -566,6 +581,7 @@ class App(EventDispatcher):
 
     def __init__(self, **kwargs):
         App._running_app = self
+        _running.app = self
         self._app_directory = None
         self._app_name = None
         self._app_settings = None
@@ -1001,6 +1017,8 @@ Context.html#getFilesDir()>`_ is returned.
             for child in self._app_window.children:
                 self._app_window.remove_widget(child)
         App._running_app = None
+        if _running.app is self:
+            _running.app = None
 
     def pause(self, *largs):
         '''Pause the application.
@@ -1066,7 +1084,7 @@ Context.html#getFilesDir()>`_ is returned.
 
         .. versionadded:: 1.1.0
         '''
-        return App._running_app
+        return _running.app
 
     def on_config_change(self, config, section, key, value):
         '''Event handler fired when a configuration token has been changed by

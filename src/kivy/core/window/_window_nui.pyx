@@ -3,6 +3,8 @@ The C side of the `nui` window: Kivy's end of the shared C api
 (kivy_nui.h) that a KivyRepresentable host registers with before Python
 starts.
 
+Each window is one of the host's (a KivyNUIWindow, given by its address):
+the host runs any number of apps side by side, each in a window of its own.
 `poll()` hands back the same tuples `_window_sdl2.pyx` `poll()` does, so
 window_nui.py handles events the way window_sdl2.py does. Instead of a loop
 of its own, the window registers a tick that the host calls once per
@@ -11,18 +13,17 @@ display-sync frame.
 
 include "../../lib/kivy_nui.pxi"
 
+from libc.stdint cimport uintptr_t
 from kivy.graphics.ngl_backend.ngl_nui cimport NGLNUI
 import traceback
 
-# The Python callable the host's ticks reach (WindowNUI._tick), or None.
-cdef object _tick_callback = None
-
 
 cdef void _on_tick(void *context, double dt) noexcept with gil:
-    if _tick_callback is None:
+    callback = (<_WindowNUIStorage>context)._tick_callback
+    if callback is None:
         return
     try:
-        _tick_callback(dt)
+        callback(dt)
     except BaseException:
         # Nothing above us can take a Python exception: the caller is the
         # host's display sync.
@@ -51,14 +52,34 @@ def is_hosted():
 
 cdef class _WindowNUIStorage:
 
+    # The host's window, held until this storage goes (`__dealloc__`).
+    cdef KivyNUIWindow *_window
     # The GL context (ngl_backend), as `_WindowSDLStorage` keeps its
     # EGLANGLE. None with the `mock` backend, which draws nowhere.
     cdef NGLNUI ngl
+    # The Python callable the host's ticks reach (WindowNUI._tick), or None.
+    cdef object _tick_callback
+
+    def __cinit__(self, window):
+        '''`window`: the address of the host's KivyNUIWindow.'''
+        self._window = <KivyNUIWindow *><uintptr_t>window
+        kivy_nui_retain_window(self._window)
+
+    def __dealloc__(self):
+        if self._window != NULL:
+            kivy_nui_set_kivy(self._window, NULL)
+            kivy_nui_release_window(self._window)
+            self._window = NULL
+
+    @property
+    def window(self):
+        '''The host window's address.'''
+        return <uintptr_t>self._window
 
     def create_gl_context(self, gl_backend_name):
         if gl_backend_name == 'mock' or self.ngl is not None:
             return
-        ngl = NGLNUI()
+        ngl = NGLNUI(<uintptr_t>self._window)
         ngl.create_context()
         self.ngl = ngl
 
@@ -68,67 +89,67 @@ cdef class _WindowNUIStorage:
             self.ngl = None
 
     def set_tick(self, callback):
-        '''Start (callback) or stop (None) receiving the host's ticks.'''
-        global _tick_callback
+        '''Start (callback) or stop (None) receiving the host's ticks of
+        this window.'''
         cdef KivyNUIKivy kivy
-        _tick_callback = callback
+        self._tick_callback = callback
         if callback is None:
-            kivy_nui_set_kivy(NULL)
+            kivy_nui_set_kivy(self._window, NULL)
         else:
-            kivy.context = NULL
+            kivy.context = <void *>self
             kivy.tick = _on_tick
-            kivy_nui_set_kivy(&kivy)
+            kivy_nui_set_kivy(self._window, &kivy)
 
     def window_metrics(self):
         '''(width, height, pixel_width, pixel_height, density, dpi).'''
         cdef KivyNUIWindowMetrics m
-        kivy_nui_get_window_metrics(&m)
+        kivy_nui_get_window_metrics(self._window, &m)
         return (m.width, m.height, m.pixel_width, m.pixel_height,
                 m.density, m.dpi)
 
     @property
     def window_size(self):
         cdef KivyNUIWindowMetrics m
-        kivy_nui_get_window_metrics(&m)
+        kivy_nui_get_window_metrics(self._window, &m)
         return m.width, m.height
 
     def _get_gl_size(self):
         cdef KivyNUIWindowMetrics m
-        kivy_nui_get_window_metrics(&m)
+        kivy_nui_get_window_metrics(self._window, &m)
         return m.pixel_width, m.pixel_height
 
     def flip(self):
         if self.ngl is not None:
             self.ngl.swap_buffers()
         else:
-            kivy_nui_present()
+            kivy_nui_present(self._window)
 
     def set_window_title(self, title):
-        kivy_nui_set_title(title.encode('utf-8'))
+        kivy_nui_set_title(self._window, title.encode('utf-8'))
 
     def set_system_cursor(self, str name):
         if name not in _cursors:
             return False
-        kivy_nui_set_system_cursor(_cursors[name])
+        kivy_nui_set_system_cursor(self._window, _cursors[name])
         return True
 
     def _set_cursor_state(self, value):
-        kivy_nui_set_cursor_visible(bool(value))
+        kivy_nui_set_cursor_visible(self._window, bool(value))
 
     def show_keyboard(self):
-        kivy_nui_show_keyboard()
+        kivy_nui_show_keyboard(self._window)
 
     def hide_keyboard(self):
-        kivy_nui_hide_keyboard()
+        kivy_nui_hide_keyboard(self._window)
 
     def request_close(self):
-        kivy_nui_request_close()
+        kivy_nui_request_close(self._window)
 
     def poll(self):
         '''The next queued event as `_window_sdl2.pyx` `poll()` shapes it,
         False when the queue is empty, None for one to skip.'''
         cdef KivyNUIEvent event
-        if not kivy_nui_poll_event(&event):
+        if not kivy_nui_poll_event(self._window, &event):
             return False
 
         t = event.type
