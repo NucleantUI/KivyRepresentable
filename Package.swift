@@ -16,6 +16,8 @@ let devMode: Bool = {
     return FileManager.default.fileExists(atPath: siblings.appendingPathComponent("NucleantVulkan").path)
 }()
 
+let localPSK = true
+
 /// The Nucleant packages this one is built on, from wherever `devMode` says.
 func nucleantDependencies() -> [Package.Dependency] {
     if devMode {
@@ -74,7 +76,7 @@ let package = Package(
     dependencies: nucleantDependencies() + [
         // Python, embedded: how Kivy is started inside the Swift app.
         // PySwiftKit re-exports CPython's C api.
-        .package(url: "https://github.com/Py-Swift/PySwiftKit.git", branch: "master"),
+        localPSK ? .package(path: "/Users/codebuilder/Documents/dev_projects/pyswiftkit/PySwiftKit") : .package(url: "https://github.com/Py-Swift/PySwiftKit.git", branch: "master"),
     ],
     targets: [
         .target(

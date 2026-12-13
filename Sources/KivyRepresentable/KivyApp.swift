@@ -9,12 +9,15 @@
 //
 
 import NucleantUI
+import PySwiftKit
 
 public protocol KivyApp: NucleantApp {
     /// The folder Python adds with `site.addsitedir` before any window runs
     /// its module: the app, Kivy and their dependencies
     /// (`uv pip install --target`).
     var site_packages: String { get }
+    
+    var pySwiftImports: [PySwiftModuleImport] { get }
 }
 
 extension KivyApp {
@@ -23,7 +26,10 @@ extension KivyApp {
     @MainActor
     public static func main() {
         let app = Self()
-        let launcher = KivyLauncher(sitePackages: [app.site_packages])
+        let launcher = KivyLauncher(
+            sitePackages: [app.site_packages],
+            pySwiftImports: app.pySwiftImports
+        )
         launcher.preLaunch()
         do {
             try launcher.initPython()
@@ -36,6 +42,8 @@ extension KivyApp {
         runtime.setup()
         runtime.run()
     }
+    
+    public var pySwiftImports: [PySwiftModuleImports] { [] }
 }
 
 struct KivyLauncherKey: EnvironmentKey {

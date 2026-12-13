@@ -45,7 +45,7 @@ import PySwiftWrapper
  
  ```
 */
-@MainActor
+//@MainActor
 @Observable
 @PyClass(self_ref: true, swift_mode: .v6)
 public final class ViewWidget: @preconcurrency PySerializable {
@@ -56,7 +56,7 @@ public final class ViewWidget: @preconcurrency PySerializable {
         self.content = content
     }
     
-    @MainActor public func pyPointer() -> PyPointer {
+    public func pyPointer() -> PyPointer {
         Self.asPyPointer(unretained: self)
     }
     
