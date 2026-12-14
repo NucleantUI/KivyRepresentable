@@ -25,7 +25,7 @@ from kivy.properties import ListProperty, ObjectProperty, AliasProperty, \
     NumericProperty, OptionProperty, StringProperty, BooleanProperty, \
     ColorProperty
 from kivy.utils import platform, reify, deprecated, pi_version
-from kivy.context import get_current_context
+from kivy.context import get_current_context, register_shared_context
 from kivy.uix.behaviors import FocusBehavior
 from kivy.setupconfig import USE_SDL2, USE_NUI
 from kivy.graphics.transformation import Matrix
@@ -352,7 +352,6 @@ class WindowBase(EventDispatcher):
             .. versionadded:: 1.10.1
     '''
 
-    __instance = None
     __initialized = False
     _fake_fullscreen = False
 
@@ -1019,18 +1018,12 @@ class WindowBase(EventDispatcher):
         # internal
         'on_pre_resize')
 
-    def __new__(cls, **kwargs):
-        if cls.__instance is None:
-            cls.__instance = EventDispatcher.__new__(cls)
-        return cls.__instance
-
     def __init__(self, **kwargs):
-        force = kwargs.pop('force', False)
-
-        # don't init window 2 times,
-        # except if force is specified
-        if WindowBase.__instance is not None and not force:
-            return
+        # Not a singleton: a host that runs several apps side by side
+        # (window_nui `run_app`) makes a window for each, in its context
+        # (kivy.context); `Window` is the current one's. `force` was what
+        # let the one window be made again.
+        kwargs.pop('force', None)
 
         self.initialized = False
         self.event_managers = []
@@ -2542,4 +2535,9 @@ else:
         ('pygame', 'window_pygame', 'WindowPygame')]
 if platform == 'linux':
     window_impl += [('x11', 'window_x11', 'WindowX11')]
-Window = core_select_lib('window', window_impl, True)
+#: The current app's window (kivy.context): the one made here as Kivy
+#: starts, or, with a host that runs several apps side by side (`nui`), the
+#: window the host opened for the app (window_nui `run_app`). The `nui`
+#: window makes none here, so outside an app there is none.
+Window: WindowBase = register_shared_context(
+    'Window', core_select_lib('window', window_impl, True))

@@ -57,6 +57,9 @@ lang_cls_split_pat = re.compile(', *')
 _handlers = defaultdict(partial(defaultdict, list))
 
 
+_get_running_app = None
+
+
 class ProxyApp(object):
     # proxy app object
     # taken from http://code.activestate.com/recipes/496741-object-proxying/
@@ -68,14 +71,15 @@ class ProxyApp(object):
         object.__setattr__(self, '_obj', None)
 
     def _ensure_app(self):
-        app = object.__getattribute__(self, '_obj')
-        if app is None:
+        # The app running now, every time: a host can run several apps side
+        # by side (window_nui `run_app`), each with its own running app
+        # (App.get_running_app), so the first one seen isn't kept.
+        global _get_running_app
+        if _get_running_app is None:
             from kivy.app import App
-            app = App.get_running_app()
-            object.__setattr__(self, '_obj', app)
-            # Clear cached application instance, when it stops
-            app.bind(on_stop=lambda instance:
-                     object.__setattr__(self, '_obj', None))
+            _get_running_app = App.get_running_app
+        app = _get_running_app()
+        object.__setattr__(self, '_obj', app)
         return app
 
     def __getattribute__(self, name):
