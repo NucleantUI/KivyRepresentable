@@ -134,9 +134,35 @@ public final class KivyLauncher {
         )
     }
 
+    /// Shows an instance of the Kivy widget class `widget` (its import path,
+    /// `"package.module.Class"`) in the Kivy window at `window` (a
+    /// `KivyHostWindow.address`), with no App: the window's root widget,
+    /// in a context of its own — its own `Window`, clock, event loop and kv
+    /// rules (window_nui.py `run_widget`). The kv rules the class needs are
+    /// the ones its module loads as it is imported.
+    public func runWidget(_ widget: String, window: UInt) throws {
+        try run(
+            "from kivy.core.window.window_nui import run_widget; run_widget(\(window), \(literal(widget)))",
+            what: "showing \(widget)"
+        )
+    }
+
+    /// Shows the root widget of the kv language text `kv` in the Kivy
+    /// window at `window` (a `KivyHostWindow.address`), with no App: its
+    /// rules loaded in a context of its own — its own `Window`, clock,
+    /// event loop and kv rules (window_nui.py `run_kv`).
+    public func runKV(_ kv: String, window: UInt) throws {
+        let text = kv.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        try run(
+            "from kivy.core.window.window_nui import run_kv; run_kv(\(window), \(literal(text)))",
+            what: "showing kv"
+        )
+    }
+
     /// Stops the app running in the Kivy window at `window` and closes the
     /// window on Kivy's side (window_nui.py `close_app`). Nothing when no
-    /// app runs there.
+    /// app runs there. A widget shown there (`runWidget`, `runKV`) stops
+    /// the same way.
     public func closeApp(window: UInt) throws {
         try run(
             "import sys\nif 'kivy.core.window.window_nui' in sys.modules: sys.modules['kivy.core.window.window_nui'].close_app(\(window))",

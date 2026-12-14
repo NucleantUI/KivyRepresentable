@@ -27,6 +27,9 @@ Running notes for the KivyRepresentable experiment. See `plan.md` for the goal,
   `Clock`, kv rules, widget classes and running `App`, all drawing through
   one GL context, each into its window's framebuffer 0. See "Several apps
   in one Python" below.
+- A single Kivy widget, with no App, in a view of its own
+  (`KivyWidgetView`): an instance of a widget class, or the root widget
+  of kv text, in a window and context of its own all the same.
 
 ## Ground rules
 
@@ -195,7 +198,7 @@ registers; every member forwards to `KivyGL.current` (Kivy has one context).
   `kivy_nui_headless_skia_pattern` (Skia draws a known picture into a Kivy
   texture, for the render test).
 
-## In an app — `KivyApp`, `KivyAppView`, `KivyWindowGroup`, `KivyLauncher`
+## In an app — `KivyApp`, `KivyAppView`, `KivyWidgetView`, `KivyWindowGroup`, `KivyLauncher`
 
     @main
     struct MyApp: KivyApp {
@@ -242,6 +245,18 @@ or, with NucleantUI views beside or over Kivy, in any window:
   of its own; two views of one module are two apps. The session's state
   going (view gone for good) stops its app (`launcher.closeApp(window:)` →
   `close_app`) and closes the window.
+- `KivyWidgetView("package.module.Class")` / `KivyWidgetView(kv:)`: one
+  Kivy widget with no App, as a view. Its `KivyWidgetSession` is a
+  `KivyAppSession` of its own (window, clock, frames, input alike) whose
+  start shows the widget instead of running a module:
+  `launcher.runWidget(path, window:)` → window_nui `run_widget` (imports
+  the module, makes the class, `runTouchApp(widget)`),
+  `launcher.runKV(kv, window:)` → `run_kv` (`Builder.load_string(kv)` in
+  the window's context, its root widget run the same way). The class's kv
+  is what its module loads as it is imported; kv text's rules and `<X@Y>`
+  classes are its view's alone. `closeApp(window:)` stops either. The
+  process has one host, whichever view registers it first
+  (`KivyHost.current`); `KivyAppSession` takes the one registered too.
 - NucleantUI's `EnvironmentValues` returns nil for an optional key with a
   non-nil default (`storage[key] as? Value?` of a missing entry is
   `.some(nil)`), so `kivyLauncher` is non-optional.
@@ -368,6 +383,16 @@ the app's module runs and for each of its window's ticks, so those names
   context. Observe it through a trigger of the app's own clock
   (`Clock.create_trigger`, made in the app): the update runs in the app, on
   its next frame. KivyExample1's task suite does this.
+- A widget with no App (`run_widget`, `run_kv`) gets an `AppContext` all
+  the same, its `RunningApp` empty: `runTouchApp(widget)` returns at once
+  (`ticked_by_host`), the window's ticks run it, `close_app` stops its
+  loop (`stopTouchApp`). Bind a shared model in the widget's `__init__`
+  (it is made in its context) and let go on its `EventLoop`'s `on_stop`.
+  KivyExample1's `taskwidgets` does this.
+- A module's kv loaded as it is imported goes into every Builder
+  (`_AppBuilder`); the first load registers its `<X@Y>` classes in every
+  Factory, the loads after it add the rules alone (`_loading_again`), so
+  nothing is "re-declared".
 
 Changed in Kivy (originals of replaced functions kept under a `_` name):
 - `kivy/clock.py`: `ClockBaseBehavior.idle` no longer sleeps for `maxfps`;
@@ -495,6 +520,9 @@ Kivy installed in that Python, e.g. the wheel in a `uv venv`):
   Button, quit stops the App and calls `request_close`; two apps of one
   module side by side, each with its own window, loop, clock, kv rules and
   widget classes, clicks to the right one, closing one leaves the other;
+  a widget class and kv text in windows of their own with no App
+  (`run_widget`, `run_kv`), clicks, quit, close, an imported module's kv
+  classes registered with no warning;
   Kivy's GL calls land in the host's table. Uses Kivy's `mock` GL.
 - `python Tests/kivy/test_render_nui.py [word ...]`: real Kivy apps on the
   Vulkan GL through `libKivyNUIHeadless`, one per group of `progress.md`
@@ -503,7 +531,8 @@ Kivy installed in that Python, e.g. the wheel in a `uv venv`):
   stencil/fbo, the showcase, transforms/state/callbacks,
   vertex instructions and mesh modes, lines, smooth shapes/tesselator/box
   shadow/svg, scissor/textures, 3D depth and Kivy's monkey example, two
-  apps in two windows of one GL context); frames
+  apps in two windows of one GL context, a widget class and kv text with
+  no App in two more); frames
   read back and checked, saved as PNGs (`KIVY_NUI_SHOTS`). Words pick tests
   by name. Needs `swift build --product CKivyNUI` and `--product
   KivyNUIHeadless` first.
@@ -585,3 +614,7 @@ selected:
   window_nui `AppContext` / `run_app` / `close_app` with per-app Builder,
   Factory, Clock, EventLoop, Window and App. KivyExample1's task suite
   (three apps, one shared model) shows it.
+- 2026-12-13: `KivyWidgetView`: a Kivy widget class by its import path, or
+  kv text, shown with no App (window_nui `run_widget` / `run_kv`);
+  KivyExample1's Task Desk lays out `taskwidgets` and kv text with
+  NucleantUI on the same board.

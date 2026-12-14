@@ -1264,6 +1264,96 @@ print('OK')
 """
 
 
+# A widget library: its class and kv rule load as it is imported.
+SWATCHES = r"""
+from kivy.lang import Builder
+from kivy.uix.widget import Widget
+
+Builder.load_string('''
+<RedSwatch>:
+    canvas:
+        Color:
+            rgba: 1, 0, 0, 1
+        Rectangle:
+            pos: 10, 10
+            size: 40, 30
+''')
+
+
+class RedSwatch(Widget):
+    pass
+"""
+
+
+WIDGET_WINDOWS_TEST = 'SWATCHES = {!r}\n'.format(SWATCHES) + r'''
+# The widget library beside the script.
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'swatches.py'), 'w') as f:
+    f.write(SWATCHES)
+import importlib
+importlib.invalidate_caches()
+
+from kivy.core.window.window_nui import run_widget, run_kv, close_app
+
+# Two more windows of the one GL context: a widget class in one, kv text in
+# the other, with no App.
+W2, H2 = 160, 120
+first = headless.kivy_nui_headless_open_window(W2, H2, 1.0)
+second = headless.kivy_nui_headless_open_window(W2, H2, 1.0)
+assert first and second
+a = run_widget(first, 'swatches.RedSwatch')
+b = run_kv(second, """
+<GreenSwatch@Widget>:
+    canvas:
+        Color:
+            rgba: 0, 1, 0, 1
+        Rectangle:
+            pos: 60, 40
+            size: 40, 30
+
+FloatLayout:
+    canvas.before:
+        Color:
+            rgba: 0, 0, 1, 1
+        Rectangle:
+            pos: self.pos
+            size: self.size
+    GreenSwatch:
+""")
+
+for _ in range(4):
+    tick(window=first)
+    tick(window=second)
+
+def read(window):
+    pixels = (ctypes.c_uint8 * (W2 * H2 * 4))()
+    assert headless.kivy_nui_headless_read_window(window, pixels)
+    return bytes(pixels)
+
+def at(data, x, y):
+    i = (y * W2 + x) * 4
+    return tuple(data[i:i + 4])
+
+first_data, second_data = read(first), read(second)
+# The class's rectangle from its module's kv rule, on the window's clear
+# color; the kv text's on its own blue.
+assert near(at(first_data, 30, 25), (255, 0, 0, 255)), at(first_data, 30, 25)
+assert near(at(first_data, 100, 80), (0, 0, 0, 255)), at(first_data, 100, 80)
+assert near(at(second_data, 80, 55), (0, 255, 0, 255)), at(second_data, 80, 55)
+assert near(at(second_data, 30, 25), (0, 0, 255, 255)), at(second_data, 30, 25)
+assert near(at(second_data, 150, 110), (0, 0, 255, 255)), at(second_data, 150, 110)
+
+# One goes; the other draws on.
+close_app(first)
+tick(window=first)
+for _ in range(3):
+    tick(window=second)
+second_data = read(second)
+assert near(at(second_data, 80, 55), (0, 255, 0, 255)), at(second_data, 80, 55)
+close_app(second)
+print('OK')
+'''
+
+
 def run(name, body, env=None):
     prelude = 'import ctypes, os, sys\n' + \
         'ROOT, KIVY, LIB, HEADLESS, SHOTS = {!r}, {!r}, {!r}, {!r}, {!r}\n'.format(
@@ -1311,6 +1401,7 @@ if __name__ == '__main__':
         ('3d: depth test, custom vertex format', DEPTH_3D_TEST, {'DEPTH_MODE': 'quads'}),
         ('3d: Kivy\'s monkey example, normal matrix', DEPTH_3D_TEST, {'DEPTH_MODE': 'monkey'}),
         ('windows: two apps, each in its own window, one GL context', TWO_WINDOWS_TEST, None),
+        ('windows: a widget class and kv text, no App, one GL context', WIDGET_WINDOWS_TEST, None),
     ]
     # Arguments pick tests by a word of their name.
     picked = [t for t in tests if not sys.argv[1:] or any(a in t[0] for a in sys.argv[1:])]

@@ -26,21 +26,28 @@ What a module loads as it is imported (kv rules, widget classes) is the
 whole process's, as the module is: every app gets it. `close_app(window)`
 stops it.
 
+A window can show a widget with no App too, in an `AppContext` of its own
+all the same: `run_widget(window, 'package.module.Class')` makes an
+instance of a widget class, `run_kv(window, kv)` the root widget of kv
+text; `close_app(window)` stops either.
+
 Run with ``KIVY_WINDOW=nui`` and ``KIVY_GL_BACKEND=nui``, set by the host
 before it starts Python.
 '''
 
-__all__ = ('WindowNUI', 'AppContext', 'run_app', 'close_app')
+__all__ = ('WindowNUI', 'AppContext', 'run_app', 'run_widget', 'run_kv',
+           'close_app')
 
 import sys
 from kivy.logger import Logger
-from kivy.base import EventLoop, EventLoopBase, ExceptionManager, stopTouchApp
+from kivy.base import (
+    EventLoop, EventLoopBase, ExceptionManager, runTouchApp, stopTouchApp)
 from kivy.clock import Clock
 from kivy.config import Config
 from kivy.context import (
     Context, get_default_context, new_context_instance)
 from kivy.factory import FactoryBase
-from kivy.lang import BuilderBase
+from kivy.lang import Builder, BuilderBase
 from kivy.core.window import WindowBase
 try:
     from kivy.core.window._window_nui import _WindowNUIStorage, is_hosted
@@ -748,14 +755,27 @@ class _AppBuilder(BuilderBase):
     loads as it is imported go to every app (`_importing`).'''
 
     def load_string(self, string, **kwargs):
+        global _loading_again
         if not _importing():
             return BuilderBase.load_string(self, string, **kwargs)
-        loaded = None
-        for builder in _every('Builder', self):
-            root = BuilderBase.load_string(builder, string, **kwargs)
-            if builder is self:
-                loaded = root
+        # The first load registers the kv's classes (`<Name@Base>`) in
+        # every app's Factory (`_AppFactory`); the loads after it add the
+        # rules alone.
+        loaded = BuilderBase.load_string(self, string, **kwargs)
+        again = _loading_again
+        _loading_again = True
+        try:
+            for builder in _every('Builder', self)[1:]:
+                BuilderBase.load_string(builder, string, **kwargs)
+        finally:
+            _loading_again = again
         return loaded
+
+
+#: True while a module's kv, loaded as it is imported, goes into the
+#: Builders after the first (`_AppBuilder`): its classes are every app's
+#: from the first load on.
+_loading_again = False
 
 
 class _AppFactory(FactoryBase):
@@ -765,6 +785,8 @@ class _AppFactory(FactoryBase):
     (`_importing`).'''
 
     def register(self, classname, *args, **kwargs):
+        if _loading_again:
+            return
         if not _importing():
             return FactoryBase.register(self, classname, *args, **kwargs)
         for factory in _every('Factory', self):
@@ -821,10 +843,45 @@ def run_app(window, module):
     return context
 
 
+def run_widget(window, path):
+    '''Shows an instance of the widget class `path` (its import path,
+    `'package.module.Class'`) in the host's window at address `window`, with
+    no App: the widget is the window's root, made and run in an app context
+    of its own (`AppContext`), as `runTouchApp(widget)` runs one. Its module
+    is imported as any import is, once for the process; the kv rules the
+    class needs are what the module loads as it is imported.'''
+    import importlib
+    module, _, name = path.rpartition('.')
+    if not module:
+        raise ValueError(
+            'window_nui: {!r} is no widget class path '
+            '(package.module.Class)'.format(path))
+    context = AppContext(window)
+    with context:
+        widget_class = getattr(importlib.import_module(module), name)
+        runTouchApp(widget_class())
+    return context
+
+
+def run_kv(window, kv):
+    '''Shows the root widget of the kv language text `kv` in the host's
+    window at address `window`, with no App: its rules are loaded into an
+    app context of its own (`AppContext`), whose root widget is the
+    window's, run as `runTouchApp(widget)` runs one.'''
+    context = AppContext(window)
+    with context:
+        root = Builder.load_string(kv)
+        if root is None:
+            raise ValueError('window_nui: the kv text has no root widget')
+        runTouchApp(root)
+    return context
+
+
 def close_app(window):
     '''Stops the app in the host's window at address `window`, if one runs
-    there, and closes the window on Kivy's side: its ticks stop and its GL
-    context goes. The host closes its own side after.'''
+    there (`run_app`, or a widget's loop: `run_widget`, `run_kv`), and
+    closes the window on Kivy's side: its ticks stop and its GL context
+    goes. The host closes its own side after.'''
     context = _apps.pop(window, None)
     if context is None:
         return

@@ -201,9 +201,14 @@ final class KivyAppSession: TextureSource {
         }
     }
 
-    /// The host every app draws through, registered the first time.
+    /// The host every app draws through, registered the first time — or
+    /// the one already registered (a `KivyWidgetView`'s): the process has
+    /// one.
     private func sharedHost(_ launcher: KivyLauncher) throws -> KivyHost {
-        if let host = Self.host { return host }
+        if let host = Self.host ?? KivyHost.current {
+            Self.host = host
+            return host
+        }
         // Where the app has the C api compiled in (the browser), the host
         // registers before Kivy is imported at all — so Kivy's text and
         // image providers, picked at its first import, see a host. Where
