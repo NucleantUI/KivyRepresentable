@@ -12,6 +12,8 @@
 import CKivyNUI
 import KivyRepresentable
 import NucleantSkia
+import NucleantUI
+import Observation
 
 nonisolated(unsafe) private var host: KivyHost?
 /// Every window opened, the first one `kivy_nui_headless_start`'s.
@@ -100,6 +102,44 @@ public func kivy_nui_headless_skia_pattern(_ texture: UInt32, _ width: Int32, _ 
         print("kivy_nui_headless_skia_pattern: \(error)")
         return false
     }
+}
+
+/// The model of the NucleantUI view `kivy_nui_headless_view_update` draws.
+@Observable
+final class HeadlessSwatch: @unchecked Sendable {
+    var green = false
+}
+
+/// Half-transparent white over the top 20 points, blue below it, or green
+/// once the model says so.
+@View
+struct HeadlessSwatchView {
+    let swatch: HeadlessSwatch
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Color(red: 1, green: 1, blue: 1, opacity: 0.5)
+                .frame(height: 20)
+            Color(red: 0, green: swatch.green ? 1 : 0, blue: swatch.green ? 0 : 1)
+        }
+    }
+}
+
+private let swatch = HeadlessSwatch()
+private let swatchView = ViewWidget(swatch) { HeadlessSwatchView(swatch: $0) }
+
+/// The `ViewWidget` of `HeadlessSwatchView` drawn into Kivy's texture
+/// `texture` at `scale` pixels per point, if it changed (`ViewWidget.update`,
+/// what Kivy's `NUIView` calls on the view Python hands it).
+@_cdecl("kivy_nui_headless_view_update")
+public func kivy_nui_headless_view_update(_ texture: UInt32, _ scale: Double) -> Bool {
+    swatchView.update(texture: Int(texture), scale: scale)
+}
+
+/// Turns the swatch's lower part green, or blue again.
+@_cdecl("kivy_nui_headless_view_set_green")
+public func kivy_nui_headless_view_set_green(_ green: Bool) {
+    swatch.green = green
 }
 
 @_cdecl("kivy_nui_headless_stop")

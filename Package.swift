@@ -118,6 +118,7 @@ let package = Package(
             dependencies: [
                 "KivyRepresentable",
                 .product(name: "NucleantSkia", package: "NucleantSkia"),
+                .product(name: "NucleantUI", package: "NucleantUI"),
             ],
             linkerSettings: pythonFramework
         ),

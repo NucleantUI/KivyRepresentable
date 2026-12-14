@@ -30,6 +30,9 @@ Running notes for the KivyRepresentable experiment. See `plan.md` for the goal,
 - A single Kivy widget, with no App, in a view of its own
   (`KivyWidgetView`): an instance of a widget class, or the root widget
   of kv text, in a window and context of its own all the same.
+- The other way round: a NucleantUI view inside Kivy (`ViewWidget`,
+  shown by Kivy's `NUIView`), drawn by NucleantUI straight into the Kivy
+  texture's own VkImage.
 
 ## Ground rules
 
@@ -196,9 +199,11 @@ registers; every member forwards to `KivyGL.current` (Kivy has one context).
   `kivy_nui_headless_start/read/stop` (the first window),
   `kivy_nui_headless_open_window` / `_window` / `_read_window` for more, and
   `kivy_nui_headless_skia_pattern` (Skia draws a known picture into a Kivy
-  texture, for the render test).
+  texture, for the render test), `kivy_nui_headless_view_update` /
+  `_view_set_green` (a `ViewWidget` of a NucleantUI view over a model of
+  its own, what `NUIView` calls, for the render test).
 
-## In an app — `KivyApp`, `KivyAppView`, `KivyWidgetView`, `KivyWindowGroup`, `KivyLauncher`
+## In an app — `KivyApp`, `KivyAppView`, `KivyWidgetView`, `ViewWidget`, `KivyWindowGroup`, `KivyLauncher`
 
     @main
     struct MyApp: KivyApp {
@@ -257,6 +262,29 @@ or, with NucleantUI views beside or over Kivy, in any window:
   classes are its view's alone. `closeApp(window:)` stops either. The
   process has one host, whichever view registers it first
   (`KivyHost.current`); `KivyAppSession` takes the one registered too.
+- `ViewWidget(model) { SomeView(model: $0) }`: a NucleantUI view for Kivy,
+  a `@PyClass` the app's `@Observable` model hands Python (a `@PyMethod`
+  returning one; Python holds the reference). Kivy's `NUIView`
+  (`kivy.uix.viewwidget`, in the Factory) shows it: a Texture of the
+  widget's pixel size (flipped, bound at once for its storage), and every
+  frame of its app's clock `view.update(texture.id, dp(1))`. `update` lays
+  the view out at the texture's size in points under a `ViewHost` of its
+  own and draws with NucleantUI's `SkiaDisplayRenderer`, whose canvas is
+  the texture image's Skia surface (the one `drawWithSkia` keeps on the
+  image; a `SkiaShaderNode` built over it, never given to an engine): no
+  CPU pixels, and Kivy's GL device, not the window's. The host is the kind
+  every window has, so a change to an `@Observable` property the view
+  read marks it dirty; `update` draws only then, or for a new texture or
+  scale (`invalidate()`), and returns whether it drew; the widget then
+  `ask_update()`s its canvas. Skia's work is recorded at its flush, so
+  Kivy's frame is submitted before that, not before the walk. Drawn
+  premultiplied: the widget's Rectangle blends ONE, ONE_MINUS_SRC_ALPHA
+  (two `Callback`s, Kivy's blending put back after). Only what the views
+  draw themselves: a `Shader`, `.shader`, `TextureView` or `ThorCanvas`
+  inside has no window engine here, as `renderImage` with no window. No
+  input into the view; touches stay with Kivy. The model is `Sendable`
+  (a `@PyClass` one is `@unchecked Sendable`): Python sets it, the view
+  reads it on the main actor. KivyExample1's `taskbadge` shows it.
 - NucleantUI's `EnvironmentValues` returns nil for an optional key with a
   non-nil default (`storage[key] as? Value?` of a missing entry is
   `.some(nil)`), so `kivyLauncher` is non-optional.
@@ -389,6 +417,9 @@ the app's module runs and for each of its window's ticks, so those names
   loop (`stopTouchApp`). Bind a shared model in the widget's `__init__`
   (it is made in its context) and let go on its `EventLoop`'s `on_stop`.
   KivyExample1's `taskwidgets` does this.
+- `kivy/uix/viewwidget.py` (new): `NUIView`, the widget a Swift
+  `ViewWidget` is shown in (see "In an app"); `r('NUIView', ...)` in
+  `factory_registers.py`.
 - A module's kv loaded as it is imported goes into every Builder
   (`_AppBuilder`); the first load registers its `<X@Y>` classes in every
   Factory, the loads after it add the rules alone (`_loading_again`), so
@@ -532,12 +563,15 @@ Kivy installed in that Python, e.g. the wheel in a `uv venv`):
   vertex instructions and mesh modes, lines, smooth shapes/tesselator/box
   shadow/svg, scissor/textures, 3D depth and Kivy's monkey example, two
   apps in two windows of one GL context, a widget class and kv text with
-  no App in two more); frames
+  no App in two more, a NucleantUI view in a `NUIView`: drawn over Kivy's
+  background premultiplied, again on a model change only, at a new size
+  on a resize); frames
   read back and checked, saved as PNGs (`KIVY_NUI_SHOTS`). Words pick tests
   by name. Needs `swift build --product CKivyNUI` and `--product
   KivyNUIHeadless` first.
 - `swift test`: the GL on its own (`KivyGLTests`, through the C table on a
-  headless device), the C api, `KivyApp`.
+  headless device), the C api, `KivyApp`, `ViewWidget` drawing into a
+  texture (`ViewWidgetTests`, read back through a framebuffer).
 
 Run (set by the host before starting Python): `KIVY_WINDOW=nui`,
 `KIVY_GL_BACKEND=nui`.
@@ -618,3 +652,8 @@ selected:
   kv text, shown with no App (window_nui `run_widget` / `run_kv`);
   KivyExample1's Task Desk lays out `taskwidgets` and kv text with
   NucleantUI on the same board.
+- 2026-12-14: `ViewWidget`: a NucleantUI view drawn into a Kivy texture's
+  VkImage by NucleantUI's Skia renderer under a `ViewHost` of its own,
+  shown by Kivy's `NUIView` (`kivy.uix.viewwidget`), drawn again when the
+  `@Observable` model it read changes. KivyExample1's `taskbadge` shows
+  the board's progress as a NucleantUI `BadgeView` inside a Kivy app.
