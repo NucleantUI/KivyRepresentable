@@ -1354,6 +1354,79 @@ print('OK')
 '''
 
 
+NUI_VIEW_TEST = r'''
+from kivy.app import App
+from kivy.graphics import Color, Rectangle
+from kivy.uix.floatlayout import FloatLayout
+from kivy.uix.viewwidget import NUIView
+
+headless.kivy_nui_headless_view_update.argtypes = [ctypes.c_uint32, ctypes.c_double]
+headless.kivy_nui_headless_view_update.restype = ctypes.c_bool
+headless.kivy_nui_headless_view_set_green.argtypes = [ctypes.c_bool]
+
+class SwatchView:
+    # What a Swift model's view() hands Python is a ViewWidget; this is the
+    # headless library's, over a model of its own, counting its draws.
+    def __init__(self):
+        self.drawn = 0
+
+    def update(self, texture, scale):
+        drawn = headless.kivy_nui_headless_view_update(texture, scale)
+        self.drawn += drawn
+        return drawn
+
+class Swatches(App):
+    def build(self):
+        root = FloatLayout()
+        with root.canvas.before:
+            Color(1, 0, 0, 1)
+            Rectangle(pos=(0, 0), size=(WIDTH, HEIGHT))
+        self.view = NUIView(view=SwatchView(), size_hint=(None, None),
+                            pos=(40, 40), size=(120, 100))
+        root.add_widget(self.view)
+        return root
+
+app = Swatches()
+app.run()
+tick(3)
+data = frame()
+save(data, 'nui_view')
+view = app.view.view
+
+# The widget is x 40..160, y 40..140 from the bottom. The view's top 20
+# points: half-transparent white, premultiplied, over Kivy's red. Below
+# it, blue. Outside the widget, Kivy's own red.
+assert near(pixel(data, 100, 130), (255, 128, 128, 255), 6), pixel(data, 100, 130)
+assert pixel(data, 100, 80) == (0, 0, 255, 255), pixel(data, 100, 80)
+assert pixel(data, 20, 20) == (255, 0, 0, 255), pixel(data, 20, 20)
+assert app.view.texture.size == (120, 100), app.view.texture.size
+assert view.drawn == 1, view.drawn
+# Nothing changed: asked every frame, drawn no more.
+tick(3)
+assert view.drawn == 1, view.drawn
+
+# The model the view reads changes: drawn again, shown on the next frame.
+headless.kivy_nui_headless_view_set_green(True)
+tick(2)
+data = frame()
+assert view.drawn == 2, view.drawn
+assert pixel(data, 100, 80) == (0, 255, 0, 255), pixel(data, 100, 80)
+
+# Resized: a texture of the new size, the view laid out and drawn into it
+# whole. Now y 40..100: half white over 80..100, green below.
+app.view.size = (200, 60)
+tick(2)
+data = frame()
+save(data, 'nui_view_resized')
+assert view.drawn == 3, view.drawn
+assert app.view.texture.size == (200, 60), app.view.texture.size
+assert near(pixel(data, 220, 90), (255, 128, 128, 255), 6), pixel(data, 220, 90)
+assert pixel(data, 220, 60) == (0, 255, 0, 255), pixel(data, 220, 60)
+assert pixel(data, 100, 120) == (255, 0, 0, 255), pixel(data, 100, 120)
+print('OK')
+'''
+
+
 def run(name, body, env=None):
     prelude = 'import ctypes, os, sys\n' + \
         'ROOT, KIVY, LIB, HEADLESS, SHOTS = {!r}, {!r}, {!r}, {!r}, {!r}\n'.format(
@@ -1402,6 +1475,7 @@ if __name__ == '__main__':
         ('3d: Kivy\'s monkey example, normal matrix', DEPTH_3D_TEST, {'DEPTH_MODE': 'monkey'}),
         ('windows: two apps, each in its own window, one GL context', TWO_WINDOWS_TEST, None),
         ('windows: a widget class and kv text, no App, one GL context', WIDGET_WINDOWS_TEST, None),
+        ('views: a NucleantUI view in a kivy texture (NUIView)', NUI_VIEW_TEST, None),
     ]
     # Arguments pick tests by a word of their name.
     picked = [t for t in tests if not sys.argv[1:] or any(a in t[0] for a in sys.argv[1:])]
