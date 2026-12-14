@@ -240,22 +240,30 @@ cdef extern from "kivy_nui.h" nogil:
         void (*tick)(void *context, double dt) noexcept with gil
 
     bint kivy_nui_is_hosted()
-    void kivy_nui_set_kivy(const KivyNUIKivy *kivy)
+
+    # One of Kivy's windows (one app), opened by the host, which hands its
+    # address to window_nui `run_app`.
+    ctypedef struct KivyNUIWindow:
+        pass
+
+    void kivy_nui_retain_window(KivyNUIWindow *window)
+    void kivy_nui_release_window(KivyNUIWindow *window)
+    void kivy_nui_set_kivy(KivyNUIWindow *window, const KivyNUIKivy *kivy)
 
     const KivyNUIGL *kivy_nui_gl()
-    bint kivy_nui_create_gl_context()
-    void kivy_nui_destroy_gl_context()
-    void kivy_nui_present()
+    bint kivy_nui_create_gl_context(KivyNUIWindow *window)
+    void kivy_nui_destroy_gl_context(KivyNUIWindow *window)
+    void kivy_nui_present(KivyNUIWindow *window)
 
-    void kivy_nui_get_window_metrics(KivyNUIWindowMetrics *out)
-    void kivy_nui_set_title(const char *utf8)
-    void kivy_nui_set_system_cursor(KivyNUICursor cursor)
-    void kivy_nui_set_cursor_visible(bint visible)
-    void kivy_nui_show_keyboard()
-    void kivy_nui_hide_keyboard()
-    void kivy_nui_request_close()
+    void kivy_nui_get_window_metrics(KivyNUIWindow *window, KivyNUIWindowMetrics *out)
+    void kivy_nui_set_title(KivyNUIWindow *window, const char *utf8)
+    void kivy_nui_set_system_cursor(KivyNUIWindow *window, KivyNUICursor cursor)
+    void kivy_nui_set_cursor_visible(KivyNUIWindow *window, bint visible)
+    void kivy_nui_show_keyboard(KivyNUIWindow *window)
+    void kivy_nui_hide_keyboard(KivyNUIWindow *window)
+    void kivy_nui_request_close(KivyNUIWindow *window)
 
-    bint kivy_nui_poll_event(KivyNUIEvent *out)
+    bint kivy_nui_poll_event(KivyNUIWindow *window, KivyNUIEvent *out)
 
     # Text and images, for the `nui` text and image providers (lib/_kivy_nui.pyx).
     ctypedef struct KivyNUIFont:

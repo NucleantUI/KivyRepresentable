@@ -353,7 +353,10 @@ headless too.
 changes) and kivy2x's `setup.py`, `setup.cfg`, `pyproject.toml`,
 `MANIFEST.in`, `README.md`, `LICENSE`, `AUTHORS` beside it. The build
 scripts build the wheel from `src`. `kivy2x/` stays for its examples
-(the render test's monkey).
+(the render test's monkey) and for the playground and Pages, which build
+their wheel from it (`playground/build.sh kivy`, the pages workflow).
+Their app runs on this package's host, so `kivy2x/kivy` carries the same
+files as `src/kivy`: a change to `src/kivy` is copied there too.
 
 New files:
 - `kivy/lib/kivy_nui.pxi`: Cython declarations of `kivy_nui.h`, included like
@@ -657,3 +660,7 @@ selected:
   shown by Kivy's `NUIView` (`kivy.uix.viewwidget`), drawn again when the
   `@Observable` model it read changes. KivyExample1's `taskbadge` shows
   the board's progress as a NucleantUI `BadgeView` inside a Kivy app.
+- 2026-12-14: `kivy2x/kivy` brought up to `src/kivy` (#6–#8's window_nui,
+  context, ngl_nui, `kivy_nui.pxi`, `NUIView`): the pages workflow builds
+  its Pyodide wheel from kivy2x, which no longer compiled against
+  `kivy_nui.h` once its functions took the window.
