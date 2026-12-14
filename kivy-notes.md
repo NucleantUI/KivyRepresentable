@@ -352,11 +352,9 @@ headless too.
 `src/` is the Kivy project now: `src/kivy` (kivy2x's `kivy` with our
 changes) and kivy2x's `setup.py`, `setup.cfg`, `pyproject.toml`,
 `MANIFEST.in`, `README.md`, `LICENSE`, `AUTHORS` beside it. The build
-scripts build the wheel from `src`. `kivy2x/` stays for its examples
-(the render test's monkey) and for the playground and Pages, which build
-their wheel from it (`playground/build.sh kivy`, the pages workflow).
-Their app runs on this package's host, so `kivy2x/kivy` carries the same
-files as `src/kivy`: a change to `src/kivy` is copied there too.
+scripts build the wheel from `src`, the playground's (`playground/build.sh
+kivy`, `wasm kivy`) and the pages workflow's Pyodide wheel too. `kivy2x/`
+stays for its examples (the render test's monkey).
 
 New files:
 - `kivy/lib/kivy_nui.pxi`: Cython declarations of `kivy_nui.h`, included like
@@ -664,3 +662,6 @@ selected:
   context, ngl_nui, `kivy_nui.pxi`, `NUIView`): the pages workflow builds
   its Pyodide wheel from kivy2x, which no longer compiled against
   `kivy_nui.h` once its functions took the window.
+- 2026-12-14: the playground and the pages workflow build Kivy from `src`.
+  `ViewWidget.pyPointer` makes its pointer on the main actor, where a
+  `swift_mode: .v6` class's `asPyPointer` can be isolated.

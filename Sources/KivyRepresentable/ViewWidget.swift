@@ -88,9 +88,13 @@ public final class ViewWidget: @unchecked Sendable, PySerializable {
         makeHost = { ViewHost(root: content(model)) }
     }
 
-    /// Python holds a reference of its own.
+    /// Python holds a reference of its own. Asked by Python, which runs on
+    /// the main actor; the pointer is no `Sendable` result, so the closure
+    /// sets it, on this thread.
     public func pyPointer() -> PyPointer {
-        Self.asPyPointer(self)
+        nonisolated(unsafe) var pointer: PyPointer?
+        MainActor.assumeIsolated { pointer = Self.asPyPointer(self) }
+        return pointer!
     }
 
     /// Draws the view into Kivy's texture `texture` (its `id`), laid out
