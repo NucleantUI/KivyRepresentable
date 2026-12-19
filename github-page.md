@@ -1,6 +1,6 @@
 # write KivyRepresentable Playground App for wasm for github pages
 
-ok like in PyShader where it combines Monaco editor on left side and previewer on right side..
+ok like in PySpirv where it combines Monaco editor on left side and previewer on right side..
 
 not sure if we need to write a custom/modifed version of current KivyWindowGroup
 but it should be able to reload the kivy app when code changes in monaco
